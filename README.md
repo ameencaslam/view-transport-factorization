@@ -57,10 +57,11 @@ VTF_SS=2 ./vtf cakemain 1920 1080
 
 ## Extension: mirrors, glass and animated lights
 
-`vtf_ext.cpp` adds two things the core renderer does not have:
+`vtf_ext.cpp` adds mirror/glass transport and a light basis to the diffuse field. The method changed after the first prototype: low-resolution per-surfel directional maps made glass and mirror detail too soft to match the path tracer. The current version keeps the baked diffuse field and resolves specular paths with exact rays at view time.
 
-- **Non-diffuse surfaces.** Mirror and glass surfels store a small octahedral directional radiance map (R x R texels, R = 20) instead of one diffuse color per light. The bake traces reflection/refraction at those surfels; the view stage looks up the outgoing direction of the camera ray per surfel. Reflections and refraction (with Fresnel splitting and total internal reflection) are therefore correct for any camera without a re-bake.
-- **Changing lights without a re-bake.** Every surfel stores a linear basis over K lights: its response to each light is baked once (mirrors/glass per directional texel), and a light state is just K multipliers applied at view time.
+- **Baked diffuse field with a light basis.** Diffuse surfels (320,000, 32 samples each) store one RGB radiance value per light. Changing light color or intensity is three multipliers at view time; no re-bake.
+- **Exact mirror/glass against that field.** A pixel that sees a mirror or glass surface casts an exact reflection or refraction ray through the scene geometry. A diffuse hit reads the nearest baked surfel basis for the current light state. Fresnel splitting, total internal reflection and recursive bounces are handled exactly. Specular edges are true geometric edges at pixel resolution with 2x2 supersampling.
+- **Splat clipping.** Diffuse splats are clipped to their face at real outlines and sharp creases, and smooth shared edges stay open for blending.
 
 Run it:
 
@@ -70,20 +71,20 @@ g++ -O3 -march=native -pthread -std=c++17 -o vtf_ext vtf_ext.cpp
 ./vtf_ext ref     # 480x270 path-traced reference for the default light state
 ```
 
-Gallery scene: diffuse room, tilted planar mirror, glass sphere (IOR 1.5), two diffuse cubes, three coloured ceiling lights (warm/red/blue). 2242 triangles. Default field: 180,000 diffuse + 3,600 mirror + 3,000 glass surfels = 186,600 surfels, 103.9 MB.
+Gallery scene: diffuse room, tilted planar mirror, glass sphere (IOR 1.5), two diffuse cubes, three coloured ceiling lights (warm/red/blue). 2242 triangles. Field: 320,000 diffuse surfels, 23.2 MB.
 
 Measured on 2 vCPU:
 
 | light state | PSNR vs 256-spp path tracer (160x90) | RMSE |
 |---|---|---|
-| all | 30.51 dB | 0.0298 |
-| warm | 32.03 dB | 0.0250 |
-| red | 35.33 dB | 0.0171 |
-| blue | 32.06 dB | 0.0250 |
+| all | 35.97 dB | 0.0159 |
+| warm | 36.20 dB | 0.0155 |
+| red | 40.38 dB | 0.0096 |
+| blue | 38.38 dB | 0.0121 |
 
-Bake 179.4 s (including the path-traced references; surfel bake itself is part of the timed loop). View stage at 480x270 with 2x2 supersampling: about 0.10 to 0.12 s per light state, field is unchanged between states, so switching or animating lights is a uniform multiply per light (`keys`/`sort`/`blend` split is in `extrun.log`). `extrun/compare_all.png` shows VTF left and path tracer right; `extrun/light_states.png` shows all/warm/red/blue from the same bake.
+Bake 167.1 s. View at 160x90 with 2x2 supersampling: 0.24 to 0.25 s; at 480x270: about 1.6 s. The field is unchanged between light states. `extrun/compare_all.png` shows VTF left and path tracer right; `extrun/light_states.png` shows all/warm/red/blue from the same bake.
 
-The view stage clips each splat to its own face at outlines and sharp creases (for example the mirror border and cube edges), while leaving smooth shared edges open for blending. This removes the spiky edges. Known limits: directional maps are low resolution (20x20) and specular surfels are large, so glass and mirror detail is still soft at 480x270. The linear light basis scales with the number of lights and bakes each light separately (K = 3 here); it is not a free-form continuous light parameterisation yet.
+Known limits: diffuse radiance is stored per surfel and interpolated by nearest surfel, so diffuse shading is smoother than the 256-spp reference and costs 32 samples per surfel at bake. Specular paths are exact at view time, which is why view time rose from 0.1 s to about 1.6 s at 480x270; this is a hybrid (baked diffuse + exact specular), not a fully baked specular transport field. The light basis covers a fixed set of three lights; a new light position still needs a new bake.
 
 ## Repository layout
 
@@ -103,4 +104,4 @@ The view stage clips each splat to its own face at outlines and sharp creases (f
 
 ## Status
 
-Research prototype. `vtf.cpp`: diffuse surfaces, static geometry and static lights. `vtf_ext.cpp`: adds mirror/glass directional surfels and switching between K baked lights without a re-bake. Changing the camera needs no re-bake; adding new geometry or new light positions needs a new bake.
+Research prototype. `vtf.cpp`: diffuse surfaces, static geometry and static lights. `vtf_ext.cpp`: adds exact mirror/glass rays against the baked diffuse field and switching between K baked lights without a re-bake. Changing the camera or the light state needs no re-bake; adding new geometry or new light positions needs a new bake.

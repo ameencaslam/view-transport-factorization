@@ -620,6 +620,84 @@ static void radixSort(vector<uint32_t>& keys, vector<uint32_t>& idx, vector<uint
   }
 }
 
+// Uniform grid over diffuse surfels: nearest baked radiance at a ray hit point.
+struct DiffGrid {
+  float cell = 0.04f;
+  V3 mn{-1.05f, -1.05f, -0.05f}, mx{1.05f, 1.05f, 2.05f};
+  int nx = 0, ny = 0, nz = 0;
+  vector<int> head, next;
+  void build(const XField& f) {
+    nx = (int)ceilf((mx.x - mn.x) / cell); ny = (int)ceilf((mx.y - mn.y) / cell); nz = (int)ceilf((mx.z - mn.z) / cell);
+    head.assign(nx * ny * nz, -1); next.assign(f.s.size(), -1);
+    for (int i = 0; i < (int)f.s.size(); i++) {
+      const XSurfel& q = f.s[i];
+      if (q.mat != 0) continue;
+      int ix = max(0, min(nx - 1, (int)((q.px - mn.x) / cell)));
+      int iy = max(0, min(ny - 1, (int)((q.py - mn.y) / cell)));
+      int iz = max(0, min(nz - 1, (int)((q.pz - mn.z) / cell)));
+      int c = (iz * ny + iy) * nx + ix;
+      next[i] = head[c]; head[c] = i;
+    }
+  }
+  int nearest(const XField& f, int ti, V3 p) const {
+    int cx = max(0, min(nx - 1, (int)((p.x - mn.x) / cell)));
+    int cy = max(0, min(ny - 1, (int)((p.y - mn.y) / cell)));
+    int cz = max(0, min(nz - 1, (int)((p.z - mn.z) / cell)));
+    int best = -1; float bd = 1e30f;
+    for (int r = 0; r <= 3; r++) {
+      for (int dz = -r; dz <= r; dz++) for (int dy = -r; dy <= r; dy++) for (int dx = -r; dx <= r; dx++) {
+        if (max(abs(dx), max(abs(dy), abs(dz))) != r) continue;
+        int x = cx + dx, y = cy + dy, z = cz + dz;
+        if (x < 0 || x >= nx || y < 0 || y >= ny || z < 0 || z >= nz) continue;
+        for (int i = head[(z * ny + y) * nx + x]; i >= 0; i = next[i]) {
+          const XSurfel& q = f.s[i];
+          if (q.pad != ti) continue;
+          float ex = q.px - p.x, ey = q.py - p.y, ez = q.pz - p.z;
+          float d2 = ex * ex + ey * ey + ez * ez;
+          if (d2 < bd) { bd = d2; best = i; }
+        }
+      }
+      if (best >= 0) break;
+    }
+    return best;
+  }
+};
+
+// Exact specular rays against the baked diffuse field. A diffuse hit reads the
+// baked radiance basis for the current light state; mirror and glass paths
+// reflect and refract through the real geometry, with Fresnel and TIR.
+static V3 evalHybrid(const XScene& sc, const XField& f, const DiffGrid& g, const vector<V3>& mul,
+                     V3 o, V3 d, int depth, bool insideGlass) {
+  if (depth <= 0) return V3(0, 0, 0);
+  float t; int ti;
+  if (!sc.hit(o, d, 1e30f, t, ti)) return V3(0, 0, 0);
+  V3 p = o + d * t;
+  const Tri& tr = sc.geo[ti];
+  int m = sc.mat[ti];
+  if (m == 0) {
+    int si = g.nearest(f, ti, p);
+    if (si < 0) return V3(0, 0, 0);
+    return evalSurfel(f, f.s[si], mul, V3(0, 0, 0));
+  }
+  V3 ng = tr.n;
+  V3 N = dot(d, ng) < 0 ? ng : ng * -1.0f;
+  if (m == 1) {
+    return V3(0.9f, 0.9f, 0.9f) * evalHybrid(sc, f, g, mul, p + N * 1e-4f, reflectDir(d, N), depth - 1, insideGlass);
+  }
+  bool entering = !insideGlass;
+  float etaI = entering ? 1.0f : 1.5f, etaT = entering ? 1.5f : 1.0f;
+  float cosi = max(0.0f, -dot(d, N));
+  float F = fresnelDielectric(cosi, etaI, etaT);
+  V3 refl = evalHybrid(sc, f, g, mul, p + N * 1e-4f, reflectDir(d, N), depth - 1, insideGlass);
+  float eta = etaI / etaT;
+  float sin2t = eta * eta * max(0.0f, 1.0f - cosi * cosi);
+  if (sin2t >= 1.0f) return refl;
+  float cosT = sqrtf(1.0f - sin2t);
+  V3 dtr; refractDir(d, N, cosi, eta, cosT, dtr);
+  V3 trans = evalHybrid(sc, f, g, mul, p - N * 1e-4f, dtr, depth - 1, entering);
+  return refl * F + trans * (1.0f - F);
+}
+
 static const int TILE = 16;
 struct Timings { double keys = 0, sort = 0, blend = 0, total = 0; };
 
@@ -633,7 +711,7 @@ static void renderExt(const XField& f, const XScene& sc, const Cam& cam, int W, 
   vector<float> sx(S), sy(S), pr(S), depth(S);
   // Screen-space triangle of each face. A splat is clipped to the face it
   // belongs to, so its soft footprint cannot spill past a mesh edge.
-  struct TriClip { float a[3], b[3], c[3], len[3]; float sign; bool ok; bool use[3]; };
+  struct TriClip { float a[3], b[3], c[3], len[3]; float sign; bool ok; bool use[3]; float bx0, bx1, by0, by1; };
   vector<TriClip> clips(sc.geo.size());
   // Which triangle edges are real outlines or sharp creases? Only those clip
   // a splat. Edges shared by two smooth visible faces stay open so their
@@ -676,6 +754,8 @@ static void renderExt(const XField& f, const XScene& sc, const Cam& cam, int W, 
     float area2 = (px[1] - px[0]) * (py[2] - py[0]) - (py[1] - py[0]) * (px[2] - px[0]);
     if (fabsf(area2) < 1e-4f) continue;
     tc.sign = area2 > 0 ? 1.0f : -1.0f;
+    tc.bx0 = min(px[0], min(px[1], px[2])); tc.bx1 = max(px[0], max(px[1], px[2]));
+    tc.by0 = min(py[0], min(py[1], py[2])); tc.by1 = max(py[0], max(py[1], py[2]));
     for (int k = 0; k < 3; k++) {
       int i0 = en[k][0], i1 = en[k][1];
       float dx = px[i1] - px[i0], dy = py[i1] - py[i0];
@@ -724,6 +804,24 @@ static void renderExt(const XField& f, const XScene& sc, const Cam& cam, int W, 
   tm.sort = chrono::duration<double>(chrono::steady_clock::now() - t1).count();
   auto t2 = chrono::steady_clock::now();
   int P = IW * IH;
+  // Mask of pixels that can see a mirror or glass surface; only these need
+  // the exact specular ray pass.
+  vector<unsigned char> specMask(P, 0);
+  for (size_t t = 0; t < sc.geo.size(); t++) {
+    if (sc.mat[t] == 0 || !frontFace[t] || !clips[t].ok) continue;
+    const TriClip& tc = clips[t];
+    int xa = max(0, (int)floorf(tc.bx0)), xb = min(IW - 1, (int)ceilf(tc.bx1));
+    int ya = max(0, (int)floorf(tc.by0)), yb = min(IH - 1, (int)ceilf(tc.by1));
+    for (int y = ya; y <= yb; y++) for (int x = xa; x <= xb; x++) {
+      float fx = x + 0.5f, fy = y + 0.5f;
+      bool inside = true;
+      for (int k = 0; k < 3; k++) {
+        float dist = tc.sign * (tc.a[k] * fx + tc.b[k] * fy + tc.c[k]);
+        if (dist < -0.75f * tc.len[k]) { inside = false; break; }
+      }
+      if (inside) specMask[y * IW + x] = 1;
+    }
+  }
   vector<float> rgb(3 * P, 0.0f), wsum(P, 0.0f), zref(P, 1e30f), ztolSame(P, 0.0f), ztolDiff(P, 0.0f);
   vector<float> nrx(P, 0), nry(P, 0), nrz(P, 0);
   vector<unsigned char> pset(P, 0);
@@ -776,6 +874,20 @@ static void renderExt(const XField& f, const XScene& sc, const Cam& cam, int W, 
     if (wsum[p] > 1e-8f) { rgb[3 * p] /= wsum[p]; rgb[3 * p + 1] /= wsum[p]; rgb[3 * p + 2] /= wsum[p]; }
     else rgb[3 * p] = rgb[3 * p + 1] = rgb[3 * p + 2] = 0.0f;
   }
+  // Specular pixels: exact rays against the baked diffuse field.
+  DiffGrid grid; grid.build(f);
+  for (int y = 0; y < IH; y++) for (int x = 0; x < IW; x++) {
+    if (!specMask[y * IW + x]) continue;
+    float sx = ((x + 0.5f) - IW * 0.5f) / hc.f;
+    float sy = -((y + 0.5f) - IH * 0.5f) / hc.f;
+    V3 dir = nrm(hc.fwd + hc.right * sx + hc.up * sy);
+    float t; int ti;
+    if (sc.hit(hc.pos, dir, 1e30f, t, ti) && sc.mat[ti] != 0) {
+      V3 L = evalHybrid(sc, f, grid, mul, hc.pos, dir, 8, false);
+      int p = y * IW + x;
+      rgb[3 * p] = L.x; rgb[3 * p + 1] = L.y; rgb[3 * p + 2] = L.z;
+    }
+  }
   out.assign(3 * W * H, 0.0f);
   if (SS == 1) { out.swap(rgb); }
   else {
@@ -817,8 +929,8 @@ int main(int argc, char** argv) {
   string mode = argc > 1 ? argv[1] : "solve";
   string outDir = "extrun";
   system("mkdir -p extrun");
-  int nDiff = 180000, nMirror = 3600, nGlass = 3000, R = 20;
-  int diffSpp = 16, dirSamples = 2;
+  int nDiff = 320000, nMirror = 0, nGlass = 0, R = 20;
+  int diffSpp = 32, dirSamples = 0;
   uint32_t seed = 4242;
 
   if (mode == "probe") {
