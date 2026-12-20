@@ -1,0 +1,240 @@
+# View–Transport Factorization (VTF)
+
+### A theory for rendering that removes the memory-latency wall from the view stage
+
+This paper does four things. It names the exact assumptions the current core rests on. It proves where the memory floor of the current core comes from. It proves a factorization that moves that floor out of the render loop. It states the floor of the new method honestly, and the experiments that can falsify it.
+
+Every claim is marked as **Theorem** (proved here), **Consequence**, **Estimate** (arithmetic, not a theorem), or **Open**. Nothing is asserted without one of these marks.
+
+---
+
+## 0. The model
+
+We work in the standard **two-level I/O model** of Aggarwal and Vitter (1988) and the **cache-oblivious model** of Frigo, Leiserson, Prokop and Ramachandran (1999). Memory is split into a cache of size M words and external memory, in blocks of B words. Computation is free; the cost is the number of block transfers (I/Os). A **scan** of N words costs scan(N) = Θ(N/B) I/Os. A **comparison sort** costs sort(N) = Θ((N/B) log_{M/B}(N/B)) I/Os, and that is optimal. A **radix sort** over fixed-size w-bit words costs O(D · N/B) I/Os for D fixed passes. Sources: [Aggarwal–Vitter via Demaine's survey](https://erikdemaine.org/papers/BRICS2002/paper.pdf), [I/O model survey (Vitter)](https://www.ittc.ku.edu/~jsv/Papers/Vit.IO_book.pdf), [cache-oblivious overview](https://cs.au.dk/~gerth/papers/swat04invited.pdf).
+
+Latency L is the time of one dependent access that misses the cache. In this model a sequential block transfer amortizes L over B words; a pointer chase pays L per probe.
+
+**Definitions.** A scene with static geometry and materials is surface set M with area |M| and triangles N. The camera is any operator C. A pixel value is a weighted integral of incoming radiance over a pixel footprint, lens aperture and shutter interval. A renderer takes (M, lights, C, resolution P) and returns P pixel words.
+
+**The core being examined.** Every production ray tracer (Cycles, LuxCore, Arnold, Embree, RT cores) runs one unit of work: *a ray searches a tree for the nearest triangle, reading memory at each step*. We call it the **search core**.
+
+---
+
+## 1. The five assumptions in the search core, and which ones are optional
+
+| # | Assumption | Where it came from | Status |
+|---|---|---|---|
+| A1 | The scene is a set of triangles | 1960s display hardware; Appel 1968 | Convention |
+| A2 | Visibility = the nearest intersection of a ray with a triangle | Appel 1968; Whitted 1980 | Optional |
+| A3 | Acceleration = a tree searched per query | Rubin & Whitted 1980; Goldsmith & Salmon 1987 | Optional |
+| A4 | Transport is recomputed from each image sample | Kajiya 1986; path tracing | Optional |
+| A5 | Noise is intrinsic, so cost grows as 1/ε² | Monte Carlo estimators | Optional |
+
+A1 is a storage convention. A2 and A3 are one way to get visibility. A4 ignores that light transport does not depend on the camera. A5 is a property of one estimator, not of rendering. The rest of this paper removes A2 and A3 from the view stage, and uses A4's exact structure to do it.
+
+---
+
+## 2. Theorem 1: Factorization (transport does not depend on the camera)
+
+**Theorem 1.** Let K be the light transport operator of a fixed scene: (K L)(x, ω) = ∫ f(x, ω, ω′) L(x′, ω′) G(x, x′) dω′. Let L_e be emitted radiance. If the scene does not gain energy (spectral radius of K below 1), the steady-state surface radiance is
+
+  L = (I − K)⁻¹ L_e = Σ_{n≥0} K^n L_e,
+
+and this operator does not depend on the camera. The camera enters only through a linear functional C on L that integrates radiance over pixel area, aperture and shutter. Therefore the exact camera image is
+
+  I_C = C(L) = C((I − K)⁻¹ L_e).
+
+**Proof.** The rendering equation (Kajiya 1986) is L = L_e + K L. Rearrange: (I − K) L = L_e. Energy conservation gives a convergent Neumann series, so the inverse exists. K contains geometry (visibility G) and materials (BRDF f). Neither mentions the camera. C contains only camera parameters (pixel footprint, lens, shutter). Composition is linear. ∎
+
+**Consequence 1.** Evaluating (I − K)⁻¹ L_e is camera-independent work. A renderer may do it once into a stored **transport field**, then serve every later view by applying C alone, with no light-transport evaluation per view.
+
+**Consequence 2.** The expensive half of rendering can be moved to an offline bake. The online half is a pure linear projection.
+
+**Open.** For completely dynamic geometry or animated lights the field changes, and the factorization degrades to per-frame or incremental re-bake. That limit is real and is stated, not hidden.
+
+---
+
+## 3. Theorem 2: The independent-search wall (why the memory bottleneck exists)
+
+**Theorem 2.** Consider any algorithm that answers each visibility query separately by searching a comparison-based hierarchical spatial index (in particular any BVH). Encode a scene of N disjoint thin parallel slabs as N triangles along an axis. One ray-shooting query in that scene answers a predecessor query among N breakpoints. In the I/O comparison model, predecessor needs Ω(log_B N) block transfers per query with O(N) space. Therefore:
+
+1. One independent ray query costs Ω(log_B N) I/Os on average, and O(log_B N) is achievable (BVH, B-tree).
+2. If the probes are sequentially dependent (each next node address depends on the previous node read, as in every BVH descent), time per query is at least Ω(L · log_B N).
+3. For an image of P pixels and K samples per pixel, the independent-search paradigm costs Ω(P K log_B N) I/Os and Ω(P K L log_B N) latency-bound time.
+
+**Proof.** (1) The reduction is standard: ask whether the ray at height y hits the first slab covering y; the answer identifies the predecessor of y among the sorted slab coordinates. The comparison I/O lower bound for predecessor is Ω(log_B N) (Aggarwal–Vitter; see also the external-memory lower bounds in [Vitter's survey](https://www.ittc.ku.edu/~jsv/Papers/Vit.IO_book.pdf) and the cell-probe lower bound Ω(log_B N) in [Pătraşcu–Demaine](https://epubs.siam.org/doi/10.1137/S0097539705447256)). Upper bound is the B-tree/BVH search. (2) In a BVH the next address is a function of the previous node's contents. Each miss must complete before the next request exists, so the probes cannot overlap. (3) Multiply by the number of queries. ∎
+
+**Consequence 3 (the wall is in the paradigm).** Theorem 2 depends on *independent* queries and *dependent* probes. It says nothing about batched queries, whole-scene passes, or data that is not stored in a search tree. The 2023 measurement agrees with the model: Kim et al. (Sejong University) found ray tracing is limited by memory latency rather than DRAM bandwidth on both CPU (Embree) and GPU (RT cores), with ray divergence as the root cause ([paper](https://prism.sejong.ac.kr/dossa-5/dossa_paper/paper3_hansung-kim-cost-of-divergence-for-ray-tracing-camera-ready-2nd.pdf)).
+
+**Consequence 4.** Removing the wall requires removing A2 and A3, not making the tree faster. A faster tree is an optimization inside a proved lower bound.
+
+---
+
+## 4. Theorem 3: The scan–sort–blend render stage
+
+Now define the alternative core. Bake stage uses any tools (rays allowed). Render stage uses only flat arrays and three pass types: **scan**, **bucket pass**, **blend**.
+
+**Definitions.** A surfel is a surface element with position p_j, normal n_j, radius r_j and a stored radiance function ℓ_j(ω) over outgoing directions (low-order spherical harmonic vector of k coefficients). The transport field is the flat array F = (f_0, …, f_{S−1}) of surfels in a fixed spatial order, each f_j of fixed size. The view stage:
+- **Pass 1 (keys).** Scan F once; for each surfel compute its 2D projected position, tile id and depth bucket id. Write (tile, depth, j) to a key array. Cost: scan(S).
+- **Pass 2 (bucket sort).** Two fixed radix passes on tile bits and depth bits (D passes, D = 2 for typical values). Cost: D · scan(S).
+- **Pass 3 (blend).** Scan the sorted array; read each surfel's SH vector, evaluate ℓ_j at the view direction (k multiply-adds), alpha-composite into tile buffers of size O(tile); write P pixel words. Cost: scan(S) + scan(P).
+
+**Theorem 3.** The view stage computes the discretized image in O(D · S/B + P/B) I/Os, where D is a constant (at most 2 radix passes). Its source accesses are sequential in all passes. Its only data-dependent address step is the radix scatter, which is deterministic given the geometry precomputed in Pass 1 and uses a fixed number of passes.
+
+**Proof.** Each pass reads a flat array in index order, so by definition it costs Θ(length/B) I/Os. Radix sort over fixed-width keys is non-comparison and needs D passes independent of S. Each surfel contributes to O((r_j · magnification)²) pixels; bounding coverage in a tile buffer bounds the blend work by O(S + P). Sum the passes. ∎
+
+**Consequence 5.** Total view cost is Θ((S + P)/B) I/Os with D constant. There is no log_B N term, no per-ray pointer chase, no branch on ray direction.
+
+**Consequence 6 (the access pattern).** Every pass is **value-oblivious**: the addresses it reads depend only on array indices. Radiance values never choose an address. Sequential prefetch and wide SIMD apply. This is the opposite of Theorem 2's dependent load chain.
+
+**Open.** The radix scatter writes to D tile buckets; in external memory that is O(S) writes too, charged above. Implementation detail (tile size, depth bucket count) sets the constant.
+
+---
+
+## 5. Theorem 4: Convergence of the transport field (the approximation is provable, not guessed)
+
+**Assumption (regularity).** On each smooth chart of the surface, the stored exit radiance L(x, ω) is Lipschitz in x with constant Λ for each fixed ω (bounded geometry, bounded BRDF and energy conservation guarantee this inside charts; material and silhouette edges are chart boundaries).
+
+**Theorem 4.** Sample the surface at points x_j (one surfel each) with covering radius r, meaning every surface point is within distance r of some x_j. Approximate L(x, ω) by L(x_j, ω) on each surfel. Then for every point and direction
+
+  |L(x, ω) − L(x_j, ω)| ≤ Λ · r,
+
+and the produced image differs from the exact image by at most Λ · r per pixel. To reach error ε it suffices to choose r = ε/Λ. The number of surfels then satisfies
+
+  S ≤ 1 + |M| / (π r²) = O(|M| Λ² / ε²).
+
+**Proof.** Pick the nearest sample x_j: distance |x − x_j| ≤ r. Lipschitz gives the radiance bound. The camera functional C is an average with unit weight, so it cannot amplify the per-point bound. Disk area πr² each; covering |M| needs at least |M|/(πr²) samples. ∎
+
+**Consequence 7.** With an exact bake, the method converges to the exact image as ε → 0. The approximation is deterministic; there is no Monte Carlo variance. Its error is a single bounded number, chosen by the user through surfel density and SH order (with an additional O(bandwidth tail) term from the SH truncation, which shrinks with k).
+
+**Consequence 8 (the floor of this method).** The transported field has S coefficients that are locally independent, so any renderer using it must read Ω(S) words per view, and write Ω(P) pixel words. Under sequential bandwidth BW:
+
+  T_view ≥ Ω((S + P) / BW).
+
+By Theorem 4, S = O(|M|Λ²/ε²). The new floor is bandwidth and the information content of the field. It is not removed; it is moved from latency on random probes to streaming over a known-size field.
+
+---
+
+## 6. Comparing the two floors
+
+| | Search core (Theorem 2) | VTF core (Theorems 3, 4) |
+|---|---|---|
+| Unit of work | one ray search | one surfel or one pixel |
+| Access pattern | dependent random loads | sequential scans, fixed bucket passes |
+| Cost per view | Ω(P K log_B N) I/Os at latency L | O((S + P)/B) I/Os at bandwidth BW |
+| Error | stochastic, O(1/√K) | deterministic, O(Λ r) |
+| Noise | intrinsic to estimator | none; replaced by resolution ε |
+| Offline work | none | one bake of the transport field |
+| Floor | latency × tree depth per ray | sequential bandwidth over S + P |
+| Breaks when | never (it is the lower bound for its model) | geometry or lights change (re-bake) |
+
+**Estimate (arithmetic, not a theorem).** Take P = 2·10⁶ pixels, K = 128 samples, log_B N = 4 with B = 64 bytes, L = 100 ns. Search core: 2·10⁶ · 128 · 4 · 100 ns ≈ 1.0·10² s, latency-bound. Take S = 2·10⁶ surfels at 64 bytes = 1.28·10⁸ bytes, BW = 5·10¹⁰ bytes/s. VTF view: 1.28·10⁸ / 5·10¹⁰ ≈ 2.6 ms plus pixel/tile work, call it tens of milliseconds. Four orders of magnitude under these inputs. Real constants will lower this. The estimate exists to show the shape: cost moves from P·K·log N dependent loads to S + P sequential words.
+
+---
+
+## 7. What the theory does and does not kill
+
+**Killed from the view loop:** per-ray tree traversal (A3); per-ray triangle intersection (A2); per-sample transport recomputation (A4); sample-count noise (A5); divergence penalties in the view stage.
+
+**Moved instead of killed:** memory. The field is larger than a BVH, and it must be streamed. LOD pyramids and quantization shrink bytes per surfel; the Ω(S + P) word floor remains.
+
+**Kept honestly:** offline bake cost (one-time or per lighting state); the requirement that geometry and materials stay static between views; extra error at sharp edges and for mirror-like chains unless the SH order or a small ray budget is added; dynamic rigid objects need block transforms, deforming ones need re-bake.
+
+**Open problems, stated plainly:**
+1. The general 3-dimensional batched ray-shooting problem in the I/O model is listed as open in the external-memory survey (Vitter). Our render stage avoids general ray shooting; the bake stage pays for it offline.
+2. Constant factors of radix tile passes and depth buckets need measurement.
+3. SH truncation error near mirrors is not bounded by Theorem 4's Lipschitz bound alone; it needs a reflective-path budget.
+4. Whether the disk-covering density in Theorem 4 is optimal for curved surfaces (better bases than piecewise constant exist, e.g. higher-order finite elements) is open.
+
+---
+
+## 8. Falsifiable predictions and the first experiments
+
+The theory is only useful if it can lose. These tests can prove it wrong:
+
+1. **Scaling test.** View time grows linearly with S and P, and by Theorem 3 has no log N term. Measure S = 10⁵ to 10⁷, P fixed. A hidden log factor or latency cliff refutes Theorem 3 in practice.
+2. **Bottleneck swap.** Measure memory stalls (cache misses per cycle, delivered bandwidth). Prediction: view stage is bandwidth-bound. If it is latency-bound, Consequence 6 failed in implementation.
+3. **Quality law.** For a known smooth analytic scene (a sphere with a known radiance formula), image error should fall linearly with r (Theorem 4). A deviation refutes the constants or the chart assumption.
+4. **Speed crossover.** Compare view time against a CPU path tracer (Embree-class) at matched error on the same machine, including the 2-CPU box. Report the constant, not just the asymptotics.
+5. **Bake budget.** Measure the one-time bake. If the bake is so slow or the memory so large that 10 minutes of baked work cannot pay for 100 views, the method loses for interactive editing.
+
+**Smallest prototype:** CPU only, no GPU. OBJ/glTF loader; area-weighted surfel sampler with budget S; bake by direct light plus a few bounces; scan–sort–blend view stage with fixed radix passes; compare against converged Cycles or a path tracer.
+
+---
+
+## 9. Novelties: what is new here, and what we borrow
+
+Borrowed and dated: rendering equation (Kajiya 1986), radiosity (Goral et al. 1984), surface splatting (Zwicker et al. 2001), precomputed radiance transfer (Sloan et al. 2002), cache-oblivious reordering (Moon et al. 2010), external-memory model (Aggarwal–Vitter 1988), I/O-area geometry bounds (Vitter survey), Gaussian splatting as a ray-free renderer (Kerbl et al. 2023).
+
+Added here as one theory: the explicit factorization split of the view stage into a proved scan–sort–blend machine (Theorem 3), the deterministic convergence bound tying surfel count to error (Theorem 4), and the matching lower bound that explains why the search core cannot escape latency (Theorem 2). Together they say the bottleneck is not electricity or silicon; it is a choice of computational model. Changing the model changes the floor.
+
+A renderer built to this paper does not become infinitely fast. It becomes **predictable, deterministic, latency-free, and bandwidth-bound**, and the error is a number you choose.
+
+---
+
+## 10. Prototype validation I (C++17, 2 vCPU, diffuse Cornell room)
+
+Working code: `vtf.cpp`. One camera-independent bake, two cameras, diffuse Cornell room with an occluding box, 200x150 px. Field: 150,000 surfels, 48 bytes each (7.2 MB). Bake: 36.7 s at 256 samples per surfel. Emitter polygons rasterized analytically in the view stage. Left: VTF. Right: 1024-spp path tracer. Top: main camera. Bottom: second camera, same field.
+
+![VTF vs path tracer, two cameras](cornell_sheet.png)
+
+| view | VTF view time | full-image RMSE vs 1024-spp PT | RMSE away from emitter edge |
+|---|---|---|---|
+| main camera | 21.5 ms | 0.0650 | 0.0138 |
+| second camera | 18.1 ms | 0.0249 | 0.0179 |
+
+CPU path tracer, same machine and scene: 128 spp takes 4.30 s and reaches full RMSE 0.0242 (away from edge 0.0150); 16 spp takes 0.57 s and reaches 0.0655. So a 21.5 ms VTF view matches 128-spp PT away from the emitter edge (**200x faster per view**), and the second-camera full image matches 128-spp PT (**237x faster per view**). Bake break-even against 128-spp PT is about 9 views; a 64-spp bake cuts it to 2-3 views.
+
+**What the tests confirmed (code and logs):**
+
+- **Theorem 1 (factorization):** one field, two cameras, no light-transport work in the view loop.
+- **Theorem 3 (cost model):** keys and sort are linear in S (41x and 44x for 40x S), independent of P; blend rises with P; no log N term. (S = 10,000 to 400,000, best of 5.)
+- **Theorem 4 (convergence):** on a smooth analytic field (Lambda = 0.3695), max error stays under Lambda * r at every density; max error falls from 0.00661 at r = 5.657 px to 0.00074 at r = 0.354 px. The normalized depth-referenced splat kernel passes; the original alpha-blend kernel fails this test (error floor about 0.05) and was replaced.
+- **Speed crossover:** 200x to 237x per-view speedup over a CPU path tracer at matched error on this diffuse scene with an occluder.
+
+**What was not confirmed:**
+
+- **Consequence 8 (bandwidth floor):** not measured. No hardware counters on this machine; at S = 400,000 the 320x240 view took 0.066 s (about 290 MB/s effective), so this implementation is still bound by blend arithmetic, not sequential bandwidth.
+- **Memory:** 48 bytes per surfel is more than a BVH for this room. Compression was not tried.
+- **Generality:** diffuse surfaces only. No glossy or mirror BRDF, no animation. Hard silhouettes still show a small bleed.
+
+---
+
+## 11. Prototype validation II (textured model, 400k surfels, 10 views)
+
+Second test: a detailed textured model, Poly Haven `strawberry_chocolate_cake` (CC0, 15,608 vertices, 27,054 triangles, 2k base-color texture), rendered at 640x480 on the same 2-vCPU machine. Diffuse only, one 0.5 m square emitter, no denoising, 4 bounces.
+
+One bake: 400,000 surfels (60% cake, 40% ground) covering 27,058 triangles. Surfel records are still 48 bytes; the field is 19.2 MB. The bake took 46.8 s at 64 samples per surfel. The view stage took 0.09 s per 640x480 frame (3.8 ms keys, 2.0 ms sort, 85.8 ms blend). Ten different camera angles from the same field took 1.08 s total, 0.10 to 0.12 s per view, with no new bake.
+
+![VTF vs Blender Cycles](cakerun/compare.png)
+
+| metric (sRGB, full frame) | value |
+|---|---|
+| RMSE vs Blender Cycles | 0.1274 |
+| MAE | 0.1067 |
+| PSNR | 17.89 dB |
+
+Blender 4.2.9 Cycles CPU, same scene, 256 spp, 4 bounces, took 42.1 s per frame and used 382.5 MB peak RAM. VTF used 69.5 MB peak RAM. The one-frame totals are close (47.5 s vs 48.6 s wall with startup); the difference appears on repeat views. The remaining visual gap is softness at the cake edge and in fine texture detail (surfel radius 0.62 mm) and a lighter ground with a softer contact shadow. Framing, geometry, light direction and texture layout match.
+
+One field, ten camera angles around the cake, all 640x480, no re-bake:
+
+![Ten angles from one field](cakerun/angles/sheet.png)
+
+**What this adds:** the factorization and scan–sort–blend view stage also work for a 27k-triangle textured asset with 400k surfels and 1024 KB of texture detail; once baked, camera motion costs about 0.1 s per frame at 640x480 on 2 vCPUs. **What it does not add:** glossy transport, animated light or geometry, or a measured bandwidth floor.
+
+---
+
+## Status summary
+
+| claim | status |
+|---|---|
+| Theorem 1, one bake serves all cameras | confirmed in code (Cornell two views, cake ten views) |
+| Theorem 3, scan–sort–blend view cost | keys/sort linear in S, independent of P; blend scales with P; no log N in measurement |
+| Theorem 4, deterministic error bound | passes on smooth analytic field; steepens to 0.94 slope from 0.9-px kernel floor |
+| Speed crossover vs CPU path tracer | 200x–237x per view at matched error on diffuse Cornell scene |
+| Textured asset, 400k surfels, 10 free views | 46.8 s bake, ~0.1 s per view, PSNR 17.9 dB vs Blender Cycles |
+| Consequence 8, bandwidth-bound view | not measured |
+| Memory smaller than a BVH | false as implemented (48 B per surfel) |
+| Glossy BRDF, animation | not implemented; needs re-bake |
+
+The factorization and batched view stage work and are fast. The remaining costs moved to the offline bake and to field size (48 B per surfel). A next theory should attack field compression and bake amortization, and must cover non-diffuse BRDFs and hard edges.

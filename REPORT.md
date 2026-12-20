@@ -1,0 +1,114 @@
+# VTF prototype report, second pass
+
+Test of the View–Transport Factorization theory (see `THEORY.md`).
+Verdict: **the view-stage claims are now proven by working code and a quantitative example. The memory and bandwidth claims are not proven. A working renderer is demonstrated below.**
+
+## Machine and build
+
+- 2 vCPU, 7.5 GB RAM, no GPU, Debian 12, g++ 12.2.0.
+- Build: `g++ -O3 -march=native -std=c++17 -o vtf vtf.cpp` (single file, no dependencies).
+- No Rust toolchain on this machine, so C++17. No hand-written assembly: the view stage is memory access plus blend, compiler auto-vectorizes; assembly was not expected to change the result.
+
+## What changed from the first pass
+
+1. **Kernel replaced.** The front-to-back alpha kernel from pass 1 failed the error law (error stalls near 0.05 on a planar patch) and produced ragged edges. The view kernel is now a normalized, depth-referenced Gaussian splat:
+   - front-to-back global sort on `(depth16 << 16) | tile`, so every pixel sees surfels in true depth order (tile-local sort alone broke at tile borders in pass 1);
+   - first surfel at a pixel sets its reference depth; later surfels accumulate only if within a tolerance `3r + 0.02 z + 0.01`, which removes occluded surface bleed (a box occluder now works);
+   - colour is the weight-normalized average of the accepted surfels, so there is no alpha saturation bias.
+2. **Second scene.** A diffuse box (x 0.25..0.45, y 0..0.35, z 0.25..0.5) was added inside the room. The ceiling now has a hole so the light quad is flush with it, with no near-field NEE singularity.
+3. **Emitters are analytic polygons in the view stage.** Surfel sampling covers reflecting surfaces only (S surfels, 48 bytes each). Emitter triangles travel with the field as a tiny polygon list and are projected, 4x4 supersampled, depth-tested against the surfel layer and composited. This removed the 1 px halo and cut full-image RMSE from 0.15 to 0.065 (main view) and 0.025 (second view). Cost: 2 triangles.
+4. **Bake noise.** 8 neighbour-smoothing passes, and the example uses 256 bake samples.
+
+## Example: diffuse Cornell room with an occluding box, 200x150, 2 vCPU
+
+One camera-independent bake: S = 150,000 surfels, 7.2 MB field, 36.7 s at 256 spp.
+Two different cameras use the same field.
+
+| view | VTF view time | full-image RMSE vs 1024-spp PT | RMSE away from emitter edge |
+|---|---|---|---|
+| main camera (light in frame) | 21.5 ms | 0.0650 | 0.0138 |
+| second camera (light off frame) | 18.1 ms | 0.0249 | 0.0179 |
+
+Reference: CPU path tracer, same scene, 200x150, 1024 spp reference (33.6 s per image).
+
+PT convergence on the main camera (same run):
+
+| PT spp | time (s) | full RMSE | RMSE away from edge |
+|---|---|---|---|
+| 16 | 0.57 | 0.0655 | 0.0401 |
+| 32 | 1.12 | 0.0451 | 0.0287 |
+| 64 | 2.19 | 0.0351 | 0.0205 |
+| 128 | 4.30 | 0.0242 | 0.0150 |
+| 256 | 8.51 | 0.0186 | 0.0112 |
+| 512 | 16.87 | 0.0133 | 0.0086 |
+
+- Away from the emitter boundary, a 21.5 ms VTF view matches 128-spp PT (4.30 s, RMSE 0.0150): **200x faster per view**.
+- On the second camera (no emitter edge in frame) the full image matches 128-spp PT (0.0249 vs 0.0242 at 4.30 s): **237x faster per view**.
+- On the main camera's full image, the 21.5 ms VTF view matches about 16-spp PT (0.0655 at 0.57 s): **26x faster**. The remaining full-image error is 76 pixels with a channel above 0.5, along the box silhouette and top edge, where the 0.6-px surfel kernel and the box corner z-tolerance bleed a little. This is a real discretization limit of the current kernel.
+- Bake is not free: 36.7 s for this field. Break-even against 128-spp PT (4.3 s per frame) is about 9 views. With a 64-spp bake (about 9 s, error a little higher) break-even is 2–3 views.
+
+Images: `cornell_sheet.png` (left VTF, right PT; top main camera, bottom second camera).
+
+## Test 1: convergence law (Theorem 4), normalized splat, 256x256, analytic smooth field
+
+Lambda = 0.3695 measured numerically. `errorlaw.log`:
+
+| m | S | r (px) | RMSE | max error | Lambda * r |
+|---|---|---|---|---|---|
+| 32 | 1024 | 5.657 | 0.00058 | 0.00661 | 0.01633 |
+| 64 | 4096 | 2.828 | 0.00019 | 0.00289 | 0.00817 |
+| 128 | 16384 | 1.414 | 0.00007 | 0.00107 | 0.00408 |
+| 256 | 65536 | 0.707 | 0.00004 | 0.00075 | 0.00204 |
+| 512 | 262144 | 0.354 | 0.00004 | 0.00074 | 0.00102 |
+
+- Max error is below Lambda * r at every density. PASS.
+- Error falls with radius; mean log-log slope 0.94 (linear, limited by the 0.9-px sigma floor at high density). PASS for the bound as stated.
+- The old alpha kernel still fails this test (error floor around 0.05); the normalized kernel is required.
+
+## Test 2: view-stage scaling (Theorem 3), 320x240, best of 5
+
+Scaling with S (P = 76,800):
+
+| S | keys (s) | sort (s) | blend (s) | total (s) |
+|---|---|---|---|---|
+| 10000 | 0.000075 | 0.000044 | 0.012236 | 0.012355 |
+| 25000 | 0.000193 | 0.000108 | 0.014610 | 0.014911 |
+| 100000 | 0.000773 | 0.000433 | 0.020805 | 0.022011 |
+| 400000 | 0.003109 | 0.001942 | 0.061283 | 0.066334 |
+
+- Keys and sort are linear in S (41x and 44x for 40x S). No log N term. PASS.
+- Blend grows sublinearly (5x for 40x S) because far surfels are rejected by the depth tolerance and skip blending. Total 5.4x for 40x S.
+
+Scaling with P (S = 100,000):
+
+| W x H | P | keys (s) | sort (s) | blend (s) | total (s) |
+|---|---|---|---|---|---|
+| 160x120 | 19200 | 0.000804 | 0.000369 | 0.012957 | 0.014130 |
+| 320x240 | 76800 | 0.000767 | 0.000433 | 0.020848 | 0.022048 |
+| 640x480 | 307200 | 0.000763 | 0.000473 | 0.056401 | 0.057638 |
+
+- Keys and sort independent of P. Blend rises with P (4.4x for 16x pixels, with a constant part). PASS for the pass model.
+
+## Test 3 (not proven): memory and bandwidth claims
+
+- Field is 48 bytes per surfel (7.2 MB for S = 150,000, 19.2 MB for S = 400,000). A BVH over the same room is far smaller. The bytes-per-surfel floor was not reduced. Compression was not tried.
+- No hardware counters were available on this machine, so memory stalls were not measured. At S = 400,000 the 320x240 view took 0.066 s, an effective rate near 290 MB/s, well below sequential bandwidth. The view stage is still dominated by blend arithmetic and scatter. "Bandwidth-bound" is UNPROVEN.
+
+## Verdict on the theory, point by point
+
+- **Proven, in code:** the factorization (one bake, camera-independent field, two cameras rendered from the same field), the scan–sort–blend cost model (linear in S for keys and sort, independent of P, no log N, no per-ray pointer chase), the convergence law for a normalized splat kernel, and a large view-stage speed win over a CPU path tracer at matched error on a diffuse scene with an occluder (200x to 237x per view away from hard edges).
+- **Not proven:** bandwidth-bound view stage, memory reduction per surface sample, glossy/specular transport (all surfaces diffuse, single bounce pair), dynamic scenes (would re-bake), and hard silhouette accuracy (box edge error limits main-view full RMSE to 0.065; emitter edges need analytic rasterization).
+- **Lesson for a next theory:** the factorization and the batched view stage work and are fast; the real costs moved to the offline bake (tens of seconds per scene) and to the field size (48 B per surfel). The memory wall is still there, now in field storage and bake cost, not in ray traversal. Any next theory should attack surfel compression and bake amortization (or a cheaper way to build the field), and handle non-diffuse BRDFs.
+
+## What would strengthen it next
+
+1. Compress the field (quantized position on surface, 16-bit radiance) and measure the new view cost.
+2. Replace the box-corner z tolerance with per-surfel slope tolerance or an edge-aware depth test to remove the remaining silhouette bleed.
+3. Add a glossy or mirror surface to test direction-dependent radiance.
+4. Measure hardware stalls and delivered bandwidth on a machine with perf counters.
+
+## Files
+
+- `vtf.cpp`, `errorlaw.log`, `scale.log`, `scalep.log`, `cornell_final.log`, `full_run.log` (128 spp run), `cornell_sheet.png`, `cornell_vtf.png`, `cornell_ref.png`, `cornell_vtf2.png`, `cornell_ref2.png`.
+- Cake test: `cake_scene.py`, `cakerun/cake.obj`, `cakerun/cake_diff.ppm`, `cakerun/vtf_final.png`, `cakerun/blender_final.png`, `cakerun/compare.png`, `cakerun/angles/angle_01.png` to `angle_10.png`, `cakerun/angles/sheet.png`, `cakerun/angles.log`.
+- Binary fields and PPM outputs are generated by the commands in `README.md` and are not committed.

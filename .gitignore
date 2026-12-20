@@ -1,0 +1,5 @@
+vtf
+*.bin
+*.ppm
+*.blend
+__pycache__/
