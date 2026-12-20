@@ -803,6 +803,8 @@ static void renderExt(const XField& f, const XScene& sc, const Cam& cam, int W, 
   radixSort(keys, idx, tk, ti);
   tm.sort = chrono::duration<double>(chrono::steady_clock::now() - t1).count();
   auto t2 = chrono::steady_clock::now();
+  int dbgx = -1, dbgy = -1;
+  if (const char* e = getenv("VTF_DEBUG_PIX")) sscanf(e, "%d,%d", &dbgx, &dbgy);
   int P = IW * IH;
   // Mask of pixels that can see a mirror or glass surface; only these need
   // the exact specular ray pass.
@@ -822,9 +824,22 @@ static void renderExt(const XField& f, const XScene& sc, const Cam& cam, int W, 
       if (inside) specMask[y * IW + x] = 1;
     }
   }
-  vector<float> rgb(3 * P, 0.0f), wsum(P, 0.0f), zref(P, 1e30f), ztolSame(P, 0.0f), ztolDiff(P, 0.0f);
-  vector<float> nrx(P, 0), nry(P, 0), nrz(P, 0);
-  vector<unsigned char> pset(P, 0);
+  vector<float> rgb(3 * P, 0.0f), wsum(P, 0.0f);
+  // Primary visibility per subpixel: which surface does the camera really see?
+  // A splat is accepted only if it lies on that surface.
+  vector<float> hT(P, 1e30f), hNx(P, 0), hNy(P, 0), hNz(P, 0);
+  vector<int> hMat(P, -1);
+  for (int y = 0; y < IH; y++) for (int x = 0; x < IW; x++) {
+    float sx = ((x + 0.5f) - IW * 0.5f) / hc.f;
+    float sy = -((y + 0.5f) - IH * 0.5f) / hc.f;
+    V3 dir = nrm(hc.fwd + hc.right * sx + hc.up * sy);
+    float t; int ti;
+    if (sc.hit(hc.pos, dir, 1e30f, t, ti)) {
+      int p = y * IW + x;
+      hT[p] = t; hMat[p] = sc.mat[ti];
+      hNx[p] = sc.geo[ti].n.x; hNy[p] = sc.geo[ti].n.y; hNz[p] = sc.geo[ti].n.z;
+    }
+  }
   for (int k = 0; k < S; k++) {
     if (keys[k] >= 0xFFFFFFFEu) continue;
     int i = (int)idx[k];
@@ -855,16 +870,12 @@ static void renderExt(const XField& f, const XScene& sc, const Cam& cam, int W, 
           if (!inside) continue;
         }
         int p = y * IW + x;
-        if (!pset[p]) {
-          pset[p] = 1; zref[p] = z;
-          ztolSame[p] = 8.0f * q.r + 0.003f * z + 0.0002f;
-          ztolDiff[p] = 1.0f * q.r + 0.0008f * z + 0.0002f;
-          nrx[p] = q.nx; nry[p] = q.ny; nrz[p] = q.nz;
-        } else {
-          float nd = nrx[p] * q.nx + nry[p] * q.ny + nrz[p] * q.nz;
-          float ztol = nd > 0.85f ? ztolSame[p] : ztolDiff[p];
-          if (z > zref[p] + ztol) continue;
-        }
+        if (hMat[p] < 0) continue;
+        if (hMat[p] != 0) continue; // specular pixel is resolved by exact rays below
+        float nd = hNx[p] * q.nx + hNy[p] * q.ny + hNz[p] * q.nz;
+        if (nd < 0.85f) continue;
+        float ztol = 1.5f * q.r + 0.012f * z + 0.001f;
+        if (fabsf(z - hT[p]) > ztol) continue;
         rgb[3 * p] += w * L.x; rgb[3 * p + 1] += w * L.y; rgb[3 * p + 2] += w * L.z;
         wsum[p] += w;
       }
@@ -873,6 +884,16 @@ static void renderExt(const XField& f, const XScene& sc, const Cam& cam, int W, 
   for (int p = 0; p < P; p++) {
     if (wsum[p] > 1e-8f) { rgb[3 * p] /= wsum[p]; rgb[3 * p + 1] /= wsum[p]; rgb[3 * p + 2] /= wsum[p]; }
     else rgb[3 * p] = rgb[3 * p + 1] = rgb[3 * p + 2] = 0.0f;
+  }
+  if (dbgx >= 0) {
+    for (int j = 0; j < SS; j++) for (int i2 = 0; i2 < SS; i2++) {
+      int xx = dbgx * SS + i2, yy = dbgy * SS + j, p = yy * IW + xx;
+      float sx = ((xx + 0.5f) - IW * 0.5f) / hc.f, sy = -((yy + 0.5f) - IH * 0.5f) / hc.f;
+      V3 dir = nrm(hc.fwd + hc.right * sx + hc.up * sy);
+      float t; int ti = -1; bool hit = sc.hit(hc.pos, dir, 1e30f, t, ti);
+      V3 hp = hc.pos + dir * t;
+      printf("# sub(%d,%d) wsum=%.6f rgb=(%.4f %.4f %.4f) hit=%d ti=%d mat=%d z=%.4f p=(%.3f %.3f %.3f) n=(%.2f %.2f %.2f)\n", xx, yy, wsum[p], rgb[3*p], rgb[3*p+1], rgb[3*p+2], hit, ti, hit ? sc.mat[ti] : -1, hit ? t : 0.0f, hp.x, hp.y, hp.z, hit ? sc.geo[ti].n.x : 0.0f, hit ? sc.geo[ti].n.y : 0.0f, hit ? sc.geo[ti].n.z : 0.0f);
+    }
   }
   // Specular pixels: exact rays against the baked diffuse field.
   DiffGrid grid; grid.build(f);
@@ -906,6 +927,23 @@ static void renderExt(const XField& f, const XScene& sc, const Cam& cam, int W, 
   tm.total = chrono::duration<double>(chrono::steady_clock::now() - t0).count();
 }
 
+static void saveField(const string& path, const XField& f) {
+  ofstream o(path, ios::binary);
+  int hdr[4] = {1234567, f.nLights, f.R, (int)f.s.size()};
+  int dn = (int)f.data.size();
+  o.write((char*)hdr, sizeof(hdr)); o.write((char*)&dn, sizeof(int));
+  o.write((char*)f.s.data(), f.s.size() * sizeof(XSurfel));
+  o.write((char*)f.data.data(), f.data.size() * sizeof(float));
+}
+static XField loadField(const string& path) {
+  ifstream in(path, ios::binary);
+  XField f; int hdr[4], dn = 0;
+  in.read((char*)hdr, sizeof(hdr)); in.read((char*)&dn, sizeof(int));
+  f.nLights = hdr[1]; f.R = hdr[2]; f.s.resize(hdr[3]); f.data.resize(dn);
+  in.read((char*)f.s.data(), f.s.size() * sizeof(XSurfel));
+  in.read((char*)f.data.data(), f.data.size() * sizeof(float));
+  return f;
+}
 static void savePPM(const string& path, const vector<float>& img, int W, int H) {
   ofstream f(path, ios::binary);
   f << "P6\n" << W << " " << H << "\n255\n";
@@ -969,6 +1007,19 @@ int main(int argc, char** argv) {
     printf("# ref 480x270 96spp time=%.2f\n", chrono::duration<double>(chrono::steady_clock::now() - t0).count());
     return 0;
   }
+  if (mode == "view") {
+    XScene sc; buildGallery(sc);
+    XField f = loadField("extrun/field.bin");
+    int W = 480, H = 270;
+    V3 camPos(0.15f, -0.92f, 0.52f), camTgt(0.02f, 0.35f, 0.42f);
+    vector<V3> mul = {V3(1,1,1), V3(1,1,1), V3(1,1,1)};
+    Cam cam = makeCam(camPos, camTgt, 42.0f, H);
+    vector<float> img; Timings tm;
+    renderExt(f, sc, cam, W, H, mul, img, tm, 2);
+    savePPM("extrun/view_all.ppm", img, W, H);
+    printf("# view %dx%d total=%.3f keys=%.4f sort=%.4f blend=%.4f\n", W, H, tm.total, tm.keys, tm.sort, tm.blend);
+    return 0;
+  }
   if (mode == "solve") {
     XScene sc; buildGallery(sc);
     printf("# gallery scene: %zu tris, %zu lights\n", sc.geo.size(), sc.lights.size()); fflush(stdout);
@@ -976,6 +1027,7 @@ int main(int argc, char** argv) {
     XField f = bakeGallery(sc, nDiff, nMirror, nGlass, R, diffSpp, dirSamples, seed);
     auto t1 = chrono::steady_clock::now();
     double bakeTime = chrono::duration<double>(t1 - t0).count();
+    saveField("extrun/field.bin", f);
     size_t bytes = f.data.size() * sizeof(float) + f.s.size() * sizeof(XSurfel);
     printf("# baked S=%zu (diff %d, mirror %d, glass %d) R=%d lights=%d bakeTime=%.2f fieldMB=%.1f\n",
            f.s.size(), nDiff, nMirror, nGlass, R, f.nLights, bakeTime, bytes / 1048576.0); fflush(stdout);

@@ -1,15 +1,15 @@
 # gallery scene: 2242 tris, 3 lights
 areas diffuse=24.80 mirror=0.55 glass=0.50
-  diffuse 80000/320000 41.7s
-  diffuse 160000/320000 83.5s
-  diffuse 240000/320000 125.3s
-  diffuse 320000/320000 167.1s
-# baked S=320000 (diff 320000, mirror 0, glass 0) R=20 lights=3 bakeTime=167.07 fieldMB=23.2
-# state all view=0.2458 keys=0.0046 sort=0.0017 blend=0.2394 ptTime=18.88 rmse_vs_pt=0.01590 psnr=35.97 dB
-# state warm view=0.2397 keys=0.0047 sort=0.0016 blend=0.2333 ptTime=18.82 rmse_vs_pt=0.01549 psnr=36.20 dB
-# state red view=0.2534 keys=0.0046 sort=0.0018 blend=0.2471 ptTime=18.79 rmse_vs_pt=0.00957 psnr=40.38 dB
-# state blue view=0.2383 keys=0.0046 sort=0.0017 blend=0.2320 ptTime=18.76 rmse_vs_pt=0.01205 psnr=38.38 dB
-# hero all 480x270 view=1.5949
-# hero warm 480x270 view=1.6050
-# hero red 480x270 view=1.6213
-# hero blue 480x270 view=1.6237
+  diffuse 80000/320000 41.8s
+  diffuse 160000/320000 83.8s
+  diffuse 240000/320000 125.4s
+  diffuse 320000/320000 167.2s
+# baked S=320000 (diff 320000, mirror 0, glass 0) R=20 lights=3 bakeTime=167.17 fieldMB=23.2
+# state all view=0.2712 keys=0.0048 sort=0.0016 blend=0.2649 ptTime=18.94 rmse_vs_pt=0.01345 psnr=37.43 dB
+# state warm view=0.2645 keys=0.0048 sort=0.0016 blend=0.2582 ptTime=18.91 rmse_vs_pt=0.01356 psnr=37.36 dB
+# state red view=0.2620 keys=0.0047 sort=0.0015 blend=0.2558 ptTime=18.83 rmse_vs_pt=0.00830 psnr=41.62 dB
+# state blue view=0.2671 keys=0.0048 sort=0.0017 blend=0.2606 ptTime=18.94 rmse_vs_pt=0.01112 psnr=39.08 dB
+# hero all 480x270 view=1.8100
+# hero warm 480x270 view=1.8163
+# hero red 480x270 view=1.8120
+# hero blue 480x270 view=1.8159

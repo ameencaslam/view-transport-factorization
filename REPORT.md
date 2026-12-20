@@ -142,18 +142,18 @@ Result: mirror, glass and changing lights now work in the same gallery scene, an
 
 First design (directional surfel maps). Mirror and glass surfels stored a 20 x 20 octahedral radiance map per light. This worked but did not match the reference visually: the map texel is about 10 degrees, so mirror reflections and glass refraction were soft, and the visible outlines needed splat clipping. After clipping outlines and fixing an inward-normal bug in the half of the sphere mesh, PSNR was 30.5/32.0/35.3/32.1 dB, still visibly softer than the path tracer.
 
-Second design (current, hybrid exact specular). Only diffuse surfels are baked (320,000 surfels, 32 samples, linear basis over 3 lights). At view time, diffuse pixels are splatted and clipped as before. Pixels that see mirror or glass cast exact reflection/refraction rays through the scene; a diffuse hit reads the nearest surfel radiance basis (uniform grid lookup on the same triangle) for the current light state. Fresnel, total internal reflection and up to 8 specular bounces are exact. This makes mirror edges, reflections and glass refraction pixel-sharp like the path tracer, and the diffuse field only has to carry smooth diffuse radiance.
+Second design (current, hybrid exact specular). Only diffuse surfels are baked (320,000 surfels, 32 samples, linear basis over 3 lights). At view time, diffuse pixels are splatted and clipped as before. Pixels that see mirror or glass cast exact reflection/refraction rays through the scene; a diffuse hit reads the nearest surfel radiance basis (uniform grid lookup on the same triangle) for the current light state. Fresnel, total internal reflection and up to 8 specular bounces are exact. This makes mirror edges, reflections and glass refraction pixel-sharp like the path tracer, and the diffuse field only has to carry smooth diffuse radiance. Diffuse pixels also cast one primary visibility ray and accept a splat only if its normal matches the visible surface and its depth is close; this fixed dark blobs at the bottom edge of the cube, where floor splats had spilled over the cube face and blocked it in the old depth sort.
 
 Results (2 vCPU, 160x90 metrics vs own 256-spp path tracer, 480x270 hero):
-- all lights: PSNR 35.97 dB, RMSE 0.0159
-- warm: 36.20 dB, 0.0155
-- red: 40.38 dB, 0.0096
-- blue: 38.38 dB, 0.0121
+- all lights: PSNR 37.43 dB, RMSE 0.0135
+- warm: 37.36 dB, 0.0136
+- red: 41.62 dB, 0.0083
+- blue: 39.08 dB, 0.0111
 
-Bake 167.1 s; field 23.2 MB (only diffuse surfels). View 0.24-0.25 s at 160x90 with 2x2 SS; about 1.6 s at 480x270 with 2x2 SS. No re-bake between light states. In the comparison image the VTF side is smoother than the grainy 96-spp path-traced reference, and the glass and mirror shapes match.
+Bake 167.1 s; field 23.2 MB (only diffuse surfels). View 0.26-0.27 s at 160x90 with 2x2 SS; about 1.8 s at 480x270 with 2x2 SS. No re-bake between light states. In the comparison image the VTF side is smoother than the grainy 96-spp path-traced reference, and the glass and mirror shapes match.
 
 Trade-offs and limits:
-- Specular is no longer stored in the baked field; it is resolved by exact rays only on the pixels that see mirror or glass, using the baked diffuse field for diffuse hits. This is a hybrid renderer. View time rose from 0.1 s to about 1.6 s at 480x270.
+- Specular is no longer stored in the baked field; it is resolved by exact rays only on the pixels that see mirror or glass, using the baked diffuse field for diffuse hits. This is a hybrid renderer. View time rose from 0.1 s to about 1.8 s at 480x270.
 - Diffuse radiance is interpolated from the nearest surfel on the hit triangle; smooth faces come out clean, but fine diffuse detail is limited by surfel density.
 - The light basis is a fixed set of three discrete lights. Intensity and colour of those lights animate for free; a new light position needs a new bake.
 - Animated geometry is still unsupported.

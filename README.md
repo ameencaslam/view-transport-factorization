@@ -61,7 +61,7 @@ VTF_SS=2 ./vtf cakemain 1920 1080
 
 - **Baked diffuse field with a light basis.** Diffuse surfels (320,000, 32 samples each) store one RGB radiance value per light. Changing light color or intensity is three multipliers at view time; no re-bake.
 - **Exact mirror/glass against that field.** A pixel that sees a mirror or glass surface casts an exact reflection or refraction ray through the scene geometry. A diffuse hit reads the nearest baked surfel basis for the current light state. Fresnel splitting, total internal reflection and recursive bounces are handled exactly. Specular edges are true geometric edges at pixel resolution with 2x2 supersampling.
-- **Splat clipping.** Diffuse splats are clipped to their face at real outlines and sharp creases, and smooth shared edges stay open for blending.
+- **Splat clipping and visibility.** Diffuse splats are clipped to their face at real outlines and sharp creases, and smooth shared edges stay open for blending. Each subpixel also casts one primary ray and accepts a splat only if it lies on the surface the camera actually sees (same normal and close depth), so a floor splat cannot spill across the bottom of a cube and block the cube face.
 
 Run it:
 
@@ -77,14 +77,14 @@ Measured on 2 vCPU:
 
 | light state | PSNR vs 256-spp path tracer (160x90) | RMSE |
 |---|---|---|
-| all | 35.97 dB | 0.0159 |
-| warm | 36.20 dB | 0.0155 |
-| red | 40.38 dB | 0.0096 |
-| blue | 38.38 dB | 0.0121 |
+| all | 37.43 dB | 0.0135 |
+| warm | 37.36 dB | 0.0136 |
+| red | 41.62 dB | 0.0083 |
+| blue | 39.08 dB | 0.0111 |
 
-Bake 167.1 s. View at 160x90 with 2x2 supersampling: 0.24 to 0.25 s; at 480x270: about 1.6 s. The field is unchanged between light states. `extrun/compare_all.png` shows VTF left and path tracer right; `extrun/light_states.png` shows all/warm/red/blue from the same bake.
+Bake 167.1 s. View at 160x90 with 2x2 supersampling: about 0.26 to 0.27 s; at 480x270: about 1.8 s. The field is unchanged between light states. `extrun/compare_all.png` shows VTF left and path tracer right; `extrun/light_states.png` shows all/warm/red/blue from the same bake.
 
-Known limits: diffuse radiance is stored per surfel and interpolated by nearest surfel, so diffuse shading is smoother than the 256-spp reference and costs 32 samples per surfel at bake. Specular paths are exact at view time, which is why view time rose from 0.1 s to about 1.6 s at 480x270; this is a hybrid (baked diffuse + exact specular), not a fully baked specular transport field. The light basis covers a fixed set of three lights; a new light position still needs a new bake.
+Known limits: diffuse radiance is stored per surfel and interpolated by nearest surfel, so diffuse shading is smoother than the 256-spp reference and costs 32 samples per surfel at bake. Specular paths are exact at view time, which is why view time rose from 0.1 s to about 1.8 s at 480x270; this is a hybrid (baked diffuse + exact specular), not a fully baked specular transport field. The light basis covers a fixed set of three lights; a new light position still needs a new bake.
 
 ## Repository layout
 
