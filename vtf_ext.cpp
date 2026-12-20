@@ -211,7 +211,7 @@ struct XScene {
       }
       if (i < stacks - 1) {
         V3 n = cross(e - d, b - d);
-        if (dot(n, d - c) < 0) addTri(d, e, b, m); else addTri(d, b, e, m);
+        if (dot(n, d - c) < 0) addTri(d, b, e, m); else addTri(d, e, b, m);
       }
     }
   }
@@ -505,7 +505,7 @@ static XField bakeGallery(const XScene& sc, int nDiff, int nMirror, int nGlass, 
     XSurfel q{};
     q.px = p.x; q.py = p.y; q.pz = p.z; q.nx = n.x; q.ny = n.y; q.nz = n.z;
     q.r = sqrtf(2.0f * (float)dArea / (3.14159265f * max(1, nDiff)));
-    q.mat = 0; q.offset = (int)f.data.size(); q.pad = 0;
+    q.mat = 0; q.offset = (int)f.data.size(); q.pad = ti;
     f.data.resize(f.data.size() + diffStride, 0.0f);
     V3 alb = sc.triAlbedo[ti];
     Shifts sh{rng.f(), rng.f(), rng.f(), rng.f(), rng.f(), rng.f()};
@@ -547,7 +547,7 @@ static XField bakeGallery(const XScene& sc, int nDiff, int nMirror, int nGlass, 
       XSurfel q{};
       q.px = p.x; q.py = p.y; q.pz = p.z; q.nx = n.x; q.ny = n.y; q.nz = n.z;
       q.r = sqrtf(2.0f * (float)area / (3.14159265f * max(1, count)));
-      q.mat = m; q.offset = (int)f.data.size(); q.pad = 0;
+      q.mat = m; q.offset = (int)f.data.size(); q.pad = ti;
       f.data.resize(f.data.size() + stride, 0.0f);
       Shifts sh{rng.f(), rng.f(), rng.f(), rng.f(), rng.f(), rng.f()};
       for (int ty = 0; ty < R; ty++) for (int tx = 0; tx < R; tx++) {
@@ -623,7 +623,7 @@ static void radixSort(vector<uint32_t>& keys, vector<uint32_t>& idx, vector<uint
 static const int TILE = 16;
 struct Timings { double keys = 0, sort = 0, blend = 0, total = 0; };
 
-static void renderExt(const XField& f, const Cam& cam, int W, int H, const vector<V3>& mul,
+static void renderExt(const XField& f, const XScene& sc, const Cam& cam, int W, int H, const vector<V3>& mul,
                       vector<float>& out, Timings& tm, int SS = 2) {
   int IW = W * SS, IH = H * SS;
   Cam hc = cam; hc.f *= (float)SS;
@@ -631,6 +631,68 @@ static void renderExt(const XField& f, const Cam& cam, int W, int H, const vecto
   int TX = (IW + TILE - 1) / TILE, TY = (IH + TILE - 1) / TILE;
   vector<uint32_t> keys(S), idx(S), tk(S), ti(S);
   vector<float> sx(S), sy(S), pr(S), depth(S);
+  // Screen-space triangle of each face. A splat is clipped to the face it
+  // belongs to, so its soft footprint cannot spill past a mesh edge.
+  struct TriClip { float a[3], b[3], c[3], len[3]; float sign; bool ok; bool use[3]; };
+  vector<TriClip> clips(sc.geo.size());
+  // Which triangle edges are real outlines or sharp creases? Only those clip
+  // a splat. Edges shared by two smooth visible faces stay open so their
+  // splats blend without seams.
+  auto vkey = [](V3 p) {
+    char buf[64];
+    snprintf(buf, sizeof(buf), "%d,%d,%d", (int)lroundf(p.x * 20000.0f), (int)lroundf(p.y * 20000.0f), (int)lroundf(p.z * 20000.0f));
+    return string(buf);
+  };
+  auto ekey = [&](V3 p, V3 q) {
+    string a = vkey(p), b = vkey(q);
+    return a < b ? a + "|" + b : b + "|" + a;
+  };
+  unordered_map<string, vector<int>> edgeTris;
+  int en[3][2] = {{0, 1}, {1, 2}, {2, 0}};
+  for (size_t t = 0; t < sc.geo.size(); t++) {
+    V3 vs[3] = {sc.geo[t].a, sc.geo[t].b, sc.geo[t].c};
+    for (int k = 0; k < 3; k++) edgeTris[ekey(vs[en[k][0]], vs[en[k][1]])].push_back((int)t);
+  }
+  vector<unsigned char> frontFace(sc.geo.size(), 0);
+  for (size_t t = 0; t < sc.geo.size(); t++) {
+    const Tri& tr = sc.geo[t];
+    frontFace[t] = dot(tr.n, hc.pos - (tr.a + tr.b + tr.c) * (1.0f / 3.0f)) > 0 ? 1 : 0;
+  }
+  for (size_t t = 0; t < sc.geo.size(); t++) {
+    TriClip& tc = clips[t];
+    tc.ok = false; tc.use[0] = tc.use[1] = tc.use[2] = false;
+    const Tri& tr = sc.geo[t];
+    V3 vs[3] = {tr.a, tr.b, tr.c};
+    float px[3], py[3];
+    bool front = true;
+    for (int j = 0; j < 3; j++) {
+      V3 d = vs[j] - hc.pos;
+      float zz = dot(d, hc.fwd);
+      if (zz < 0.05f) { front = false; break; }
+      px[j] = IW * 0.5f + hc.f * dot(d, hc.right) / zz;
+      py[j] = IH * 0.5f - hc.f * dot(d, hc.up) / zz;
+    }
+    if (!front) continue;
+    float area2 = (px[1] - px[0]) * (py[2] - py[0]) - (py[1] - py[0]) * (px[2] - px[0]);
+    if (fabsf(area2) < 1e-4f) continue;
+    tc.sign = area2 > 0 ? 1.0f : -1.0f;
+    for (int k = 0; k < 3; k++) {
+      int i0 = en[k][0], i1 = en[k][1];
+      float dx = px[i1] - px[i0], dy = py[i1] - py[i0];
+      tc.a[k] = -dy; tc.b[k] = dx;
+      tc.c[k] = dy * px[i0] - dx * py[i0];
+      tc.len[k] = max(1e-4f, sqrtf(dx * dx + dy * dy));
+      const vector<int>& adj = edgeTris[ekey(vs[i0], vs[i1])];
+      bool outline = false;
+      for (int other : adj) {
+        if (other == (int)t) continue;
+        if (!frontFace[other] || dot(tr.n, sc.geo[other].n) < 0.85f) { outline = true; break; }
+      }
+      if (adj.size() <= 1) outline = true;
+      tc.use[k] = outline;
+    }
+    tc.ok = true;
+  }
   auto t0 = chrono::steady_clock::now();
   float zmin = 1e30f, zmax = -1e30f;
   for (int i = 0; i < S; i++) {
@@ -676,12 +738,24 @@ static void renderExt(const XField& f, const Cam& cam, int W, int H, const vecto
     int y0 = max(0, (int)floorf(sy[i] - reach)), y1 = min(IH - 1, (int)ceilf(sy[i] + reach));
     V3 L = evalSurfel(f, q, mul, hc.pos);
     float z = depth[i];
+    const TriClip& tc = clips[q.pad];
     for (int y = y0; y <= y1; y++) {
       float dy = (y + 0.5f) - sy[i];
       for (int x = x0; x <= x1; x++) {
         float dx = (x + 0.5f) - sx[i];
         float w = expf(-(dx * dx + dy * dy) * inv2s2);
         if (w < cutoff) continue;
+        if (tc.ok) {
+          float fx = x + 0.5f, fy = y + 0.5f;
+          const float tol = 0.75f;
+          bool inside = true;
+          for (int k = 0; k < 3; k++) {
+            if (!tc.use[k]) continue;
+            float dist = tc.sign * (tc.a[k] * fx + tc.b[k] * fy + tc.c[k]);
+            if (dist < -tol * tc.len[k]) { inside = false; break; }
+          }
+          if (!inside) continue;
+        }
         int p = y * IW + x;
         if (!pset[p]) {
           pset[p] = 1; zref[p] = z;
@@ -809,7 +883,7 @@ int main(int argc, char** argv) {
     int ptSpp = 256;
     for (auto& st : states) {
       vector<float> vimg; Timings tm;
-      renderExt(f, cam, W, H, st.mul, vimg, tm, 2);
+      renderExt(f, sc, cam, W, H, st.mul, vimg, tm, 2);
       vector<float> pimg;
       auto pa = chrono::steady_clock::now();
       renderRef(sc, camPos, camTgt, fov, W, H, ptSpp, st.mul, pimg, 1234);
@@ -828,7 +902,7 @@ int main(int argc, char** argv) {
     for (int si = 0; si < 4; si++) {
       auto& st = states[si];
       vector<float> img; Timings tm;
-      renderExt(f, lcam, LW, LH, st.mul, img, tm, 2);
+      renderExt(f, sc, lcam, LW, LH, st.mul, img, tm, 2);
       char path[256]; snprintf(path, sizeof(path), "%s/hero_%s.ppm", outDir.c_str(), st.name.c_str());
       savePPM(path, img, LW, LH);
       printf("# hero %s %dx%d view=%.4f\n", st.name.c_str(), LW, LH, tm.total);

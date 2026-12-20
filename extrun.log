@@ -1,23 +1,23 @@
 # gallery scene: 2242 tris, 3 lights
 areas diffuse=24.80 mirror=0.55 glass=0.50
-  diffuse 45000/180000 11.9s
-  diffuse 90000/180000 23.5s
-  diffuse 135000/180000 35.3s
-  diffuse 180000/180000 47.0s
-  mirror 900/3600 59.1s
-  mirror 1800/3600 71.2s
-  mirror 2700/3600 83.2s
-  mirror 3600/3600 95.3s
-  glass 750/3000 116.4s
-  glass 1500/3000 137.4s
-  glass 2250/3000 158.5s
-  glass 3000/3000 179.4s
-# baked S=186600 (diff 180000, mirror 3600, glass 3000) R=20 lights=3 bakeTime=179.43 fieldMB=103.9
-# state all view=0.0261 keys=0.0029 sort=0.0010 blend=0.0222 ptTime=19.05 rmse_vs_pt=0.03749 psnr=28.52 dB
-# state warm view=0.0248 keys=0.0027 sort=0.0009 blend=0.0212 ptTime=19.05 rmse_vs_pt=0.02992 psnr=30.48 dB
-# state red view=0.0271 keys=0.0027 sort=0.0010 blend=0.0234 ptTime=19.09 rmse_vs_pt=0.02025 psnr=33.87 dB
-# state blue view=0.0287 keys=0.0027 sort=0.0009 blend=0.0250 ptTime=19.16 rmse_vs_pt=0.03318 psnr=29.58 dB
-# hero all 480x270 view=0.0921
-# hero warm 480x270 view=0.0875
-# hero red 480x270 view=0.0877
-# hero blue 480x270 view=0.0870
+  diffuse 45000/180000 11.8s
+  diffuse 90000/180000 23.4s
+  diffuse 135000/180000 35.1s
+  diffuse 180000/180000 46.8s
+  mirror 900/3600 58.9s
+  mirror 1800/3600 71.0s
+  mirror 2700/3600 83.1s
+  mirror 3600/3600 95.2s
+  glass 750/3000 115.6s
+  glass 1500/3000 136.0s
+  glass 2250/3000 156.3s
+  glass 3000/3000 176.6s
+# baked S=186600 (diff 180000, mirror 3600, glass 3000) R=20 lights=3 bakeTime=176.60 fieldMB=103.9
+# state all view=0.0311 keys=0.0028 sort=0.0010 blend=0.0273 ptTime=18.89 rmse_vs_pt=0.02981 psnr=30.51 dB
+# state warm view=0.0302 keys=0.0028 sort=0.0010 blend=0.0265 ptTime=18.89 rmse_vs_pt=0.02503 psnr=32.03 dB
+# state red view=0.0283 keys=0.0027 sort=0.0009 blend=0.0247 ptTime=18.94 rmse_vs_pt=0.01712 psnr=35.33 dB
+# state blue view=0.0314 keys=0.0028 sort=0.0009 blend=0.0277 ptTime=19.03 rmse_vs_pt=0.02495 psnr=32.06 dB
+# hero all 480x270 view=0.1185
+# hero warm 480x270 view=0.1017
+# hero red 480x270 view=0.1036
+# hero blue 480x270 view=0.1043

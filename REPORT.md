@@ -145,13 +145,13 @@ Method. Diffuse surfels keep one RGB response per light (K=3), so any light stat
 Validation against an independent own path tracer (`traceRef`, 256 spp at 160x90, stochastic Fresnel roulette, same triangles/normals/lights). During this work a state bug in the reference tracer's glass exit (not toggling the inside flag after refraction) was found via a single-point probe comparing leaving radiance against the bake function; after the fix both show the same ball-lens image (green cube centre, room colours near the rim). The reported numbers use the fixed reference.
 
 Results (186,600 surfels, R=20, 103.9 MB field, 2 vCPU):
-- all lights: PSNR 28.52 dB, RMSE 0.0375
-- warm: 30.48 dB, 0.0299
-- red: 33.87 dB, 0.0203
-- blue: 29.58 dB, 0.0332
+- all lights: PSNR 30.51 dB, RMSE 0.0298
+- warm: 32.03 dB, 0.0250
+- red: 35.33 dB, 0.0171
+- blue: 32.06 dB, 0.0250
 
-Bake 179.4 s. View 0.09 s/frame at 480x270 with 2x2 SS; 0.026 s at 160x90. No re-bake between light states.
+Bake 176.6 s. View about 0.10-0.12 s/frame at 480x270 with 2x2 SS; 0.03 s at 160x90. No re-bake between light states. Edge clipping: a surfel splat is clipped to the screen-space edges of its face only where that edge is a mesh outline or a sharp crease (or the neighbouring face is back-facing); smooth edges shared by two visible faces stay open so their splats blend without seams. During this work an orientation bug in the UV sphere mesh (half the triangles had inward normals) was found and fixed; glass accuracy rose by about 2 dB and the triangle mosaic on the sphere disappeared.
 
-Limits. Fixed K discrete lights (not arbitrary spatial light animation); one bounce of specular interaction baked per directional texel, so mirror-in-mirror or glass-seen-in-glass is only approximate beyond the traced depth (5); R=20 and ~3,000-3,600 specular surfels cause visible scalloping/blockiness at 480x270; cost and memory grow as S_spec * R^2 * K. Animated *geometry* is still unsupported.
+Limits. Fixed K discrete lights (not arbitrary spatial light animation); one bounce of specular interaction baked per directional texel, so mirror-in-mirror or glass-seen-in-glass is only approximate beyond the traced depth (5); R=20 and ~3,000-3,600 specular surfels leave glass and mirror detail soft at 480x270; cost and memory grow as S_spec * R^2 * K. Animated *geometry* is still unsupported.
 
 Artifacts: `extrun/compare_all.png` (VTF left, PT right), `extrun/light_states.png` (same bake, four light states), `extrun.log`.

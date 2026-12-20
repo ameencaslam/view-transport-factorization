@@ -76,14 +76,14 @@ Measured on 2 vCPU:
 
 | light state | PSNR vs 256-spp path tracer (160x90) | RMSE |
 |---|---|---|
-| all | 28.52 dB | 0.0375 |
-| warm | 30.48 dB | 0.0299 |
-| red | 33.87 dB | 0.0203 |
-| blue | 29.58 dB | 0.0332 |
+| all | 30.51 dB | 0.0298 |
+| warm | 32.03 dB | 0.0250 |
+| red | 35.33 dB | 0.0171 |
+| blue | 32.06 dB | 0.0250 |
 
-Bake 179.4 s (including the path-traced references; surfel bake itself is part of the timed loop). View stage at 480x270 with 2x2 supersampling: 0.09 s per light state, field is unchanged between states, so switching or animating lights is a uniform multiply per light (`keys`/`sort`/`blend` split is in `extrun.log`). `extrun/compare_all.png` shows VTF left and path tracer right; `extrun/light_states.png` shows all/warm/red/blue from the same bake.
+Bake 179.4 s (including the path-traced references; surfel bake itself is part of the timed loop). View stage at 480x270 with 2x2 supersampling: about 0.10 to 0.12 s per light state, field is unchanged between states, so switching or animating lights is a uniform multiply per light (`keys`/`sort`/`blend` split is in `extrun.log`). `extrun/compare_all.png` shows VTF left and path tracer right; `extrun/light_states.png` shows all/warm/red/blue from the same bake.
 
-Known limits: directional maps are low resolution (20x20) and specular surfels are large, so mirror/glass silhouettes are scalloped and glossy detail is blocky at 480x270. The linear light basis scales with the number of lights and bakes each light separately (K = 3 here); it is not a free-form continuous light parameterisation yet.
+The view stage clips each splat to its own face at outlines and sharp creases (for example the mirror border and cube edges), while leaving smooth shared edges open for blending. This removes the spiky edges. Known limits: directional maps are low resolution (20x20) and specular surfels are large, so glass and mirror detail is still soft at 480x270. The linear light basis scales with the number of lights and bakes each light separately (K = 3 here); it is not a free-form continuous light parameterisation yet.
 
 ## Repository layout
 
