@@ -11,7 +11,7 @@ Read the full paper: [THEORY.md](THEORY.md).
 | test | result |
 |---|---|
 | Diffuse Cornell room, 150k surfels, 200x150 | bake 36.7 s; view 21.5 ms (main) and 18.1 ms (second camera); 200x–237x faster per view than a CPU path tracer at matched error away from hard edges |
-| Textured cake, 400k surfels, 640x480 | bake 46.8 s; view 0.09 s; 10 camera angles in 1.08 s total; PSNR 17.9 dB vs Blender Cycles |
+| Textured cake, 1.8M surfels, 1920x1080 | bake 220.3 s; view 1.55 s (2x2 supersampled); PSNR 28.5 dB vs Blender Cycles (192 spp) |
 | Convergence law | max error stays under Λ·r at every density on a smooth analytic field |
 | View scaling | keys and sort linear in surfel count S, independent of pixel count P; no log N term measured |
 
@@ -41,8 +41,12 @@ Run from the repository root.
 ./vtf cornell 150000 256 200 150
 
 # textured cake: S surfels, bake samples, width, height, optional own path tracer spp
-./vtf cake 400000 64 640 480
-./vtf cake 400000 64 640 480 32
+# set VTF_SS for supersampling (default 2)
+VTF_SS=2 ./vtf cake 1800000 72 1920 1080
+VTF_SS=2 ./vtf cake 400000 64 640 480 32
+
+# re-render the main camera from the saved field without a re-bake
+VTF_SS=2 ./vtf cakemain 1920 1080
 
 # render 10 camera angles from the saved field cakerun/cake_field.bin (no re-bake)
 ./vtf cakeviews 640 480
@@ -56,7 +60,7 @@ Run from the repository root.
 - `REPORT.md`: detailed prototype measurements and what is proven or not.
 - `vtf.cpp`: the renderer, path tracer and test modes.
 - `cake_scene.py`: Blender script that builds the matching cake scene and exports `cake.obj`.
-- `cakerun/`: cake scene assets (`cake.obj`, `cake_diff.ppm`), final renders, comparison sheet and 10-angle sheet.
+- `cakerun/`: cake scene assets (`cake.obj`, `cake_diff.ppm` extracted as PPM from the 2k albedo in `models/cake/`), final 1080p renders, comparison sheet and 10-angle sheet.
 - `models/cake/`: source Poly Haven model (`strawberry_chocolate_cake`, CC0).
 - `cornell_sheet.png`, `cornell_*.png`: Cornell room comparison images.
 - `*.log`: raw run logs for the reported numbers.

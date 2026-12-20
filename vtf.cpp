@@ -180,6 +180,7 @@ struct Tex {
   }
 };
 
+static float radicalInverse(int k, int base);
 struct Scene {
   vector<Tri> tris;
   vector<char> isLight;
@@ -194,6 +195,7 @@ struct Scene {
   int bakeBounces = 2;
   vector<float> triSampleWeight;
   vector<float> triSurfelR;
+  vector<char> triGround;
   BVH bvh;
   float totalArea = 0;
   float lightArea = 0;
@@ -205,6 +207,7 @@ struct Scene {
     lightArea = 0; for (size_t i = 0; i < tris.size(); i++) if (isLight[i]) lightArea += tris[i].area;
     if (triSampleWeight.size() != tris.size()) triSampleWeight.resize(tris.size(), 1.0f);
     if (triSurfelR.size() != tris.size()) triSurfelR.resize(tris.size(), 0.0f);
+    if (triGround.size() != tris.size()) triGround.resize(tris.size(), 0);
     cum.clear(); sampleTris.clear(); totalArea = 0;
     for (size_t i = 0; i < tris.size(); i++) {
       if (!isLight[i]) { totalArea += tris[i].area * triSampleWeight[i]; cum.push_back(totalArea); sampleTris.push_back((int)i); }
@@ -241,7 +244,7 @@ struct Scene {
     if (ti < (int)triAlbedo.size()) return triAlbedo[ti];
     return V3(albedo, albedo, albedo);
   }
-  V3 traceRadiance(Ray r, int maxBounce, RNG& rng, bool primary = false) const {
+  V3 traceRadiance(Ray r, int maxBounce, RNG& rng, bool primary = false, int k = -1) const {
     V3 L(0, 0, 0), thr(1, 1, 1);
     for (int b = 0; b < maxBounce; b++) {
       float t; int ti;
@@ -252,18 +255,27 @@ struct Scene {
       V3 n = tr.n;
       if (dot(n, r.d) > 0) n = n * -1.0f;
       V3 alb = albedoAt(ti, p);
-      // next-event estimation on area light
+      // next-event estimation on area light (low-discrepancy quad samples when k >= 0)
       if (!lightTris.empty()) {
-        int li = lightTris[rng.next() % lightTris.size()];
-        const Tri& lt = tris[li];
-        float u = rng.f(), v = rng.f();
-        if (u + v > 1) { u = 1 - u; v = 1 - v; }
-        V3 lp = lt.a + (lt.b - lt.a) * u + (lt.c - lt.a) * v;
+        V3 lp; float cosL;
+        bool quad = lightTris.size() == 2 && k >= 0;
+        if (quad) {
+          const Tri& t0 = tris[lightTris[0]]; const Tri& t2 = tris[lightTris[1]];
+          float u = radicalInverse(k + 1 + 17 * b, 2), v = radicalInverse(k + 1 + 17 * b, 3);
+          lp = t0.a + (t0.b - t0.a) * u + (t2.c - t0.a) * v;
+        } else {
+          int li = lightTris[rng.next() % lightTris.size()];
+          const Tri& lt = tris[li];
+          float u = rng.f(), v = rng.f();
+          if (u + v > 1) { u = 1 - u; v = 1 - v; }
+          lp = lt.a + (lt.b - lt.a) * u + (lt.c - lt.a) * v;
+        }
         V3 ld = lp - p;
         float d2 = dot(ld, ld), dist = sqrtf(d2);
         if (d2 < 1e-8f) continue;
         V3 ldir = ld / max(dist, 1e-6f);
-        float cosP = dot(n, ldir), cosL = fabsf(dot(lt.n, ldir));
+        float cosP = dot(n, ldir);
+        cosL = fabsf(dot(tris[lightTris[0]].n, ldir));
         if (cosP > 0 && cosL > 0) {
           Ray sr{p + n * 1e-3f, ldir};
           float st; int sti;
@@ -275,7 +287,8 @@ struct Scene {
         }
       }
       // cosine-weighted bounce
-      float u1 = rng.f(), u2 = rng.f();
+      float u1 = k >= 0 ? radicalInverse(k + 1 + 31 * b, 5) : rng.f();
+      float u2 = k >= 0 ? radicalInverse(k + 1 + 31 * b, 7) : rng.f();
       float r2 = sqrtf(u1), phi = 6.2831853f * u2;
       float lx = r2 * cosf(phi), ly = r2 * sinf(phi), lz = sqrtf(max(0.0f, 1 - u1));
       V3 w = n;
@@ -335,8 +348,13 @@ struct Field {
   V3 Le{0, 0, 0};
 };
 
+static float radicalInverse(int k, int base) {
+  float f = 1.0f, r = 0.0f;
+  while (k > 0) { f /= base; r += f * (k % base); k /= base; }
+  return r;
+}
 static Field bakeCornell(const Scene& sc, int S, int spp, uint32_t seed) {
-  Field f;
+  Field f; int groundK = 0;
   f.s.resize(S);
   RNG rng(seed);
   f.nominalR = sqrtf(2.0f * sc.totalArea / (3.14159265f * S));
@@ -353,16 +371,31 @@ static Field bakeCornell(const Scene& sc, int S, int spp, uint32_t seed) {
     float u = rng.f(), v = rng.f();
     if (u + v > 1) { u = 1 - u; v = 1 - v; }
     V3 p = t.a + (t.b - t.a) * u + (t.c - t.a) * v;
+    V3 pn = t.n;
+    if (triId < (int)sc.triGround.size() && sc.triGround[triId]) {
+      // stratified ground sampling (Halton) for even coverage and less splat noise
+      float hu = radicalInverse(groundK, 2), hv = radicalInverse(groundK, 3); groundK++;
+      p = V3(-3.0f + 6.0f * hu, -3.0f + 6.0f * hv, 0.0f);
+      pn = V3(0, 0, 1);
+    }
     V3 acc(0, 0, 0);
     for (int k = 0; k < spp; k++) {
-      V3 n = t.n;
+      V3 n = pn;
       // direct light at the surfel itself (next-event estimation, low variance)
       if (!sc.lightTris.empty()) {
-        int li = sc.lightTris[rng.next() % sc.lightTris.size()];
-        const Tri& lt = sc.tris[li];
-        float lu = rng.f(), lv = rng.f();
-        if (lu + lv > 1) { lu = 1 - lu; lv = 1 - lv; }
-        V3 lp = lt.a + (lt.b - lt.a) * lu + (lt.c - lt.a) * lv;
+        const Tri& lt = sc.tris[sc.lightTris[0]];
+        V3 lp;
+        if (sc.lightTris.size() == 2) {
+          const Tri& t2 = sc.tris[sc.lightTris[1]];
+          float lu = radicalInverse(k + 1, 2), lv = radicalInverse(k + 1, 3);
+          lp = lt.a + (lt.b - lt.a) * lu + (t2.c - lt.a) * lv;
+        } else {
+          int li = sc.lightTris[rng.next() % sc.lightTris.size()];
+          const Tri& lt2 = sc.tris[li];
+          float lu = rng.f(), lv = rng.f();
+          if (lu + lv > 1) { lu = 1 - lu; lv = 1 - lv; }
+          lp = lt2.a + (lt2.b - lt2.a) * lu + (lt2.c - lt2.a) * lv;
+        }
         V3 ld = lp - p;
         float d2 = dot(ld, ld), dist = sqrtf(d2);
         if (d2 > 1e-8f) {
@@ -379,20 +412,20 @@ static Field bakeCornell(const Scene& sc, int S, int spp, uint32_t seed) {
           }
         }
       }
-      // cosine sample around triangle normal, then trace indirect (primary=false skips direct light hits)
-      float u1 = rng.f(), u2 = rng.f();
+      // cosine sample around the normal, low-discrepancy when k is given
+      float u1 = radicalInverse(k + 1, 5), u2 = radicalInverse(k + 1, 7);
       float r2 = sqrtf(u1), phi = 6.2831853f * u2;
       float lx = r2 * cosf(phi), ly = r2 * sinf(phi), lz = sqrtf(max(0.0f, 1 - u1));
       V3 a3 = fabsf(n.x) > 0.9f ? V3(0, 1, 0) : V3(1, 0, 0);
       V3 uu = nrm(cross(a3, n)), vv = cross(n, uu);
       V3 dir = nrm(uu * lx + vv * ly + n * lz);
-      acc += sc.traceRadiance(Ray{p + n * 1e-3f, dir}, sc.bakeBounces, rng, false);
+      acc += sc.traceRadiance(Ray{p + n * 1e-3f, dir}, sc.bakeBounces, rng, false, k);
     }
     V3 alb = sc.albedoAt(triId, p);
     V3 L(alb.x * acc.x / (float)spp, alb.y * acc.y / (float)spp, alb.z * acc.z / (float)spp);
     Surfel& q = f.s[i];
     q.px = p.x; q.py = p.y; q.pz = p.z;
-    q.nx = t.n.x; q.ny = t.n.y; q.nz = t.n.z;
+    q.nx = pn.x; q.ny = pn.y; q.nz = pn.z;
     q.r = sc.triSurfelR[triId] > 0 ? sc.triSurfelR[triId] : f.nominalR; q.pad = 0;
     q.lr = L.x; q.lg = L.y; q.lb = L.z; q.pad2 = 0.0f;
     f.maxR = max(f.maxR, q.r);
@@ -414,7 +447,8 @@ static Field bakeCornell(const Scene& sc, int S, int spp, uint32_t seed) {
         const Surfel& q = f.s[i];
         grid[key((int)floorf(q.px / cell), (int)floorf(q.py / cell), (int)floorf(q.pz / cell))].push_back(i);
       }
-      for (int it = 0; it < 8; it++) {
+      int iters = (r > 3.0f * radii.front()) ? 16 : 2;
+      for (int it = 0; it < iters; it++) {
         vector<Surfel> nf = f.s;
         for (int i : ids) {
           const Surfel& q = f.s[i];
@@ -488,6 +522,10 @@ static void renderVTF(const Field& f, const Cam& cam, int W, int H, vector<float
   vector<float> depth(S);
   for (int i = 0; i < S; i++) {
     const Surfel& q = f.s[i];
+    // backface cull: the view stage only draws surfaces that face the camera
+    if (q.nx * (cam.pos.x - q.px) + q.ny * (cam.pos.y - q.py) + q.nz * (cam.pos.z - q.pz) <= 0.0f) {
+      scr[i] = {1e30f, 1e30f, 0}; keys[i] = 0xFFFFFFFDu; depth[i] = 0; continue;
+    }
     V3 d(q.px - cam.pos.x, q.py - cam.pos.y, q.pz - cam.pos.z);
     float sx, sy, pr, z;
     if (cam.ortho) {
@@ -526,7 +564,8 @@ static void renderVTF(const Field& f, const Cam& cam, int W, int H, vector<float
   const int P = W * H;
   bool dbg = getenv("VTF_DEBUG") != nullptr; long nFirst[2] = {0,0}, nSkipDiff = 0, nSkipZ = 0;
   vector<float> rgb(3 * P, 0.0f), alpha(P, 0.0f), wsum(P, 0.0f);
-  vector<float> zref(P, 1e30f), ztolp(P, 0.0f);
+  vector<float> zref(P, 1e30f), ztolSame(P, 0.0f), ztolDiff(P, 0.0f);
+  vector<float> nrefx(P, 0.0f), nrefy(P, 0.0f), nrefz(P, 0.0f);
   vector<unsigned char> pflag(P, 0), pset(P, 0);
   if (blendMode == 1) { alpha.assign(P, 0.0f); }
   for (int k = 0; k < S; k++) {
@@ -535,26 +574,33 @@ static void renderVTF(const Field& f, const Cam& cam, int W, int H, vector<float
     int i = (int)idx[k];
     const Surfel& q = f.s[i];
     const Screen& sc = scr[i];
-    float sigma = max(sc.pr * sigmaScale, blendMode == 2 ? 0.6f : 0.9f);
+    float sigma = max(sc.pr * (blendMode == 2 ? 0.50f : sigmaScale), blendMode == 2 ? 0.5f : 0.9f);
     float inv2s2 = 1.0f / (2.0f * sigma * sigma);
-    int x0 = max(0, (int)floorf(sc.sx - 3.0f * sigma)), x1 = min(W - 1, (int)ceilf(sc.sx + 3.0f * sigma));
-    int y0 = max(0, (int)floorf(sc.sy - 3.0f * sigma)), y1 = min(H - 1, (int)ceilf(sc.sy + 3.0f * sigma));
+    float reach = 4.0f * sigma;
+    int x0 = max(0, (int)floorf(sc.sx - reach)), x1 = min(W - 1, (int)ceilf(sc.sx + reach));
+    int y0 = max(0, (int)floorf(sc.sy - reach)), y1 = min(H - 1, (int)ceilf(sc.sy + reach));
     for (int y = y0; y <= y1; y++) {
       float dy = (y + 0.5f) - sc.sy;
       for (int x = x0; x <= x1; x++) {
         float dx = (x + 0.5f) - sc.sx;
         float d2 = dx * dx + dy * dy;
         float w = expf(-d2 * inv2s2);
-        if (w < 0.004f) continue;
+        if (w < (blendMode == 2 ? (q.r < 0.002f ? 0.02f : 0.0005f) : 0.004f)) continue;
         int p = y * W + x;
         if (blendMode == 1) {
           rgb[3 * p] += w * q.lr; rgb[3 * p + 1] += w * q.lg; rgb[3 * p + 2] += w * q.lb;
           wsum[p] += w;
         } else if (blendMode == 2) {
           float z = depth[i];
-          if (!pset[p]) { pset[p] = 1; zref[p] = z; ztolp[p] = 2.5f * q.r + 0.02f * z + 0.002f; }
-          else {
-            if (z > zref[p] + ztolp[p]) { nSkipZ++; continue; }
+          if (!pset[p]) {
+            pset[p] = 1; zref[p] = z;
+            ztolSame[p] = 8.0f * q.r + 0.003f * z + 0.0002f;   // same surface: average neighbours
+            ztolDiff[p] = 1.0f * q.r + 0.0008f * z + 0.0002f;   // different surface: keep the nearest
+            nrefx[p] = q.nx; nrefy[p] = q.ny; nrefz[p] = q.nz;
+          } else {
+            float nd = nrefx[p] * q.nx + nrefy[p] * q.ny + nrefz[p] * q.nz;
+            float ztol = nd > 0.85f ? ztolSame[p] : ztolDiff[p];
+            if (z > zref[p] + ztol) { nSkipZ++; continue; }
           }
           rgb[3 * p] += w * q.lr; rgb[3 * p + 1] += w * q.lg; rgb[3 * p + 2] += w * q.lb;
           wsum[p] += w;
@@ -572,6 +618,7 @@ static void renderVTF(const Field& f, const Cam& cam, int W, int H, vector<float
     for (int p = 0; p < P; p++) if (wsum[p] > 1e-8f) { rgb[3*p] /= wsum[p]; rgb[3*p+1] /= wsum[p]; rgb[3*p+2] /= wsum[p]; }
   } else if (blendMode == 2) {
     // normalise the surfel layer
+    if (dbg) { long zc = 0; for (int p = 0; p < P; p++) if (wsum[p] <= 1e-8f) { zc++; if (zc < 8) fprintf(stderr, "uncovered %d,%d\n", p % W, p / W); } fprintf(stderr, "total uncovered %ld of %d\n", zc, P); }
     for (int p = 0; p < P; p++) {
       if (wsum[p] > 1e-8f) { rgb[3*p] /= wsum[p]; rgb[3*p+1] /= wsum[p]; rgb[3*p+2] /= wsum[p]; }
       else { rgb[3*p] = rgb[3*p+1] = rgb[3*p+2] = 0.0f; }
@@ -635,8 +682,9 @@ static void savePPM(const string& path, const vector<float>& img, int W, int H) 
   f << "P6\n" << W << " " << H << "\n255\n";
   for (int i = 0; i < W * H; i++) {
     for (int c = 0; c < 3; c++) {
-      float v = img[3 * i + c] / (1.0f + img[3 * i + c]);
-      v = powf(max(0.0f, min(1.0f, v)), 1.0f / 2.2f);
+      // Standard sRGB display transform, same as the Blender reference (Standard view).
+      float v = max(0.0f, min(1.0f, img[3 * i + c]));
+      v = v <= 0.0031308f ? v * 12.92f : 1.055f * powf(v, 1.0f / 2.4f) - 0.055f;
       f.put((char)(int)(v * 255.0f + 0.5f));
     }
   }
@@ -913,7 +961,7 @@ static void buildCakeScene(Scene& s, const string& objPath, const Tex* tex, int 
   s.addQuad(V3(-3, -3, 0), V3(3, -3, 0), V3(3, 3, 0), V3(-3, 3, 0), false);
   float groundArea = 0; for (size_t i = g0; i < s.tris.size(); i++) groundArea += s.tris[i].area;
   // 70% of the surfel budget goes to the cake, 30% to the ground
-  float nCake = 0.60f * S, nGround = 0.40f * S;
+  float nCake = 0.50f * S, nGround = 0.50f * S;
   float rCake = sqrtf(2.0f * cakeArea / (3.14159265f * max(1.0f, nCake)));
   float rGround = sqrtf(2.0f * groundArea / (3.14159265f * max(1.0f, nGround)));
   float wGround = (nGround / max(1.0f, nCake)) * (cakeArea / max(1e-6f, groundArea));
@@ -922,6 +970,7 @@ static void buildCakeScene(Scene& s, const string& objPath, const Tex* tex, int 
     s.triAlbedo[i] = V3(0.6f, 0.6f, 0.6f);
     s.triSampleWeight[i] = wGround;
     s.triSurfelR[i] = rGround;
+    if (i < s.triGround.size()) s.triGround[i] = 1;
   }
   fprintf(stderr, "cakeArea=%.4f groundArea=%.2f rCake=%.5f rGround=%.5f wGround=%.5f\n", cakeArea, groundArea, rCake, rGround, wGround);
   // emitter quad at z=0.8, facing -z, Le = 10
@@ -935,6 +984,29 @@ static void buildCakeScene(Scene& s, const string& objPath, const Tex* tex, int 
 }
 
 static int argc_cake_pt_spp = 0;
+static int outSS = 2; // supersampling for display output (set by VTF_SS)
+static void boxDown(const vector<float>& src, int SW, int SH, int SS, vector<float>& dst, int W, int H) {
+  dst.assign(3 * W * H, 0.0f);
+  float inv = 1.0f / (float)(SS * SS);
+  for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
+    float r = 0, g = 0, b = 0;
+    for (int j = 0; j < SS; j++) for (int i = 0; i < SS; i++) {
+      int p = (y * SS + j) * SW + (x * SS + i);
+      r += src[3 * p]; g += src[3 * p + 1]; b += src[3 * p + 2];
+    }
+    int q = y * W + x;
+    dst[3 * q] = r * inv; dst[3 * q + 1] = g * inv; dst[3 * q + 2] = b * inv;
+  }
+}
+static void renderSS(const Field& f, const Cam& cam, int W, int H, vector<float>& img, Timings& tm) {
+  int SS = max(1, outSS);
+  if (SS == 1) { renderVTF(f, cam, W, H, img, tm); return; }
+  vector<float> hi; Timings th;
+  Cam hc = cam; hc.f *= (float)SS; // keep the same field of view at the higher internal resolution
+  renderVTF(f, hc, W * SS, H * SS, hi, th);
+  tm = th;
+  boxDown(hi, W * SS, H * SS, SS, img, W, H);
+}
 static int modeCake(int S, int sppBake, int W, int H) {
   Tex tex;
   if (!tex.loadPPM("cakerun/cake_diff.ppm")) { fprintf(stderr, "no texture cakerun/cake_diff.ppm\n"); return 1; }
@@ -946,10 +1018,10 @@ static int modeCake(int S, int sppBake, int W, int H) {
   Cam cam;
   makeCam(V3(0.36f, -0.46f, 0.30f), V3(0.0f, 0.0f, 0.035f), V3(0, 0, 1), 35.0f, H, cam);
   vector<float> img; Timings tm;
-  renderVTF(f, cam, W, H, img, tm);
+  renderSS(f, cam, W, H, img, tm);
   double best = 1e9, tk = 0, ts = 0, tb = 0;
   for (int it = 0; it < 5; it++) {
-    vector<float> tmp; Timings tt; renderVTF(f, cam, W, H, tmp, tt);
+    vector<float> tmp; Timings tt; renderSS(f, cam, W, H, tmp, tt);
     if (tt.total < best) { best = tt.total; tk = tt.tKeys; ts = tt.tSort; tb = tt.tBlend; img.swap(tmp); }
   }
   savePPM("cakerun/vtf_cake.ppm", img, W, H);
@@ -961,8 +1033,8 @@ static int modeCake(int S, int sppBake, int W, int H) {
     out.write((char*)f.eTris.data(), (streamsize)ne * sizeof(Tri));
     out.write((char*)&f.Le, sizeof(V3));
   }
-  printf("# cake W=%d H=%d S=%d surfels=%zu bakeSpp=%d bakeTime=%.3f vtfViewBest=%.4f keys=%.4f sort=%.4f blend=%.4f fieldBytes=%zu tris=%zu\n",
-         W, H, S, f.s.size(), sppBake, bakeTime, best, tk, ts, tb, f.s.size() * sizeof(Surfel), sc.tris.size());
+  printf("# cake W=%d H=%d SS=%d S=%d surfels=%zu bakeSpp=%d bakeTime=%.3f vtfViewBest=%.4f keys=%.4f sort=%.4f blend=%.4f fieldBytes=%zu tris=%zu\n",
+         W, H, outSS, S, f.s.size(), sppBake, bakeTime, best, tk, ts, tb, f.s.size() * sizeof(Surfel), sc.tris.size());
   // own path tracer reference (optional)
   if (argc_cake_pt_spp > 0) {
     auto a = chrono::steady_clock::now();
@@ -971,6 +1043,27 @@ static int modeCake(int S, int sppBake, int W, int H) {
     savePPM("cakerun/pt_cake.ppm", ref, W, H);
     printf("# cakePT spp=%d time=%.3f rmse_vs_vtf=%.5f\n", argc_cake_pt_spp, chrono::duration<double>(b - a).count(), rmse(img, ref));
   }
+  return 0;
+}
+
+static int modeCakeMain(int W, int H) {
+  Field f;
+  {
+    ifstream in("cakerun/cake_field.bin", ios::binary);
+    if (!in) { fprintf(stderr, "no cakerun/cake_field.bin\n"); return 1; }
+    int n = 0; in.read((char*)&n, sizeof(int)); f.s.resize(n);
+    in.read((char*)f.s.data(), (streamsize)n * sizeof(Surfel));
+    int ne = 0; in.read((char*)&ne, sizeof(int)); f.eTris.resize(ne);
+    in.read((char*)f.eTris.data(), (streamsize)ne * sizeof(Tri));
+    in.read((char*)&f.Le, sizeof(V3));
+    for (auto& q : f.s) f.maxR = max(f.maxR, q.r);
+  }
+  Cam cam;
+  makeCam(V3(0.36f, -0.46f, 0.30f), V3(0.0f, 0.0f, 0.035f), V3(0, 0, 1), 35.0f, H, cam);
+  vector<float> img; Timings tm;
+  renderSS(f, cam, W, H, img, tm);
+  savePPM("cakerun/vtf_cake.ppm", img, W, H);
+  printf("# cakemain W=%d H=%d SS=%d view=%.4f keys=%.4f sort=%.4f blend=%.4f\n", W, H, outSS, tm.total, tm.tKeys, tm.tSort, tm.tBlend);
   return 0;
 }
 
@@ -999,7 +1092,7 @@ static int modeCakeViews(int W, int H) {
     makeCam(pos, V3(0.0f, 0.0f, 0.035f), V3(0, 0, 1), 35.0f, H, cam);
     vector<float> img; Timings tm;
     auto a = chrono::steady_clock::now();
-    renderVTF(f, cam, W, H, img, tm);
+    renderSS(f, cam, W, H, img, tm);
     auto b = chrono::steady_clock::now();
     double t = chrono::duration<double>(b - a).count();
     tAll += t; tBestSum += tm.total;
@@ -1015,12 +1108,14 @@ static int modeCakeViews(int W, int H) {
 int main(int argc, char** argv) {
   if (argc < 2) { fprintf(stderr, "usage: vtf errorlaw | bake <file> <S> <spp> | scale <file> <S> | cornell <S> <sppBake> <W> <H>\n"); return 1; }
   string m = argv[1];
+  if (getenv("VTF_SS")) outSS = max(1, atoi(getenv("VTF_SS")));
   if (m == "errorlaw") return modeErrorLaw();
   if (m == "bake") return modeBake(argv[2], atoi(argv[3]), atoi(argv[4]));
   if (m == "scale") { int w = argc > 5 ? atoi(argv[4]) : 320, h = argc > 5 ? atoi(argv[5]) : 240; return modeScale(argv[2], atoi(argv[3]), w, h); }
   if (m == "cornell") return modeCornell(atoi(argv[2]), atoi(argv[3]), atoi(argv[4]), atoi(argv[5]));
   if (m == "cake") { argc_cake_pt_spp = argc > 6 ? atoi(argv[6]) : 0; return modeCake(atoi(argv[2]), atoi(argv[3]), atoi(argv[4]), atoi(argv[5])); }
   if (m == "cakeviews") return modeCakeViews(atoi(argv[2]), atoi(argv[3]));
+  if (m == "cakemain") return modeCakeMain(atoi(argv[2]), atoi(argv[3]));
   fprintf(stderr, "unknown mode\n");
   return 1;
 }
