@@ -224,6 +224,7 @@ struct XScene {
   vector<char> triTextured;
   vector<int> triGroup;
   vector<int> triComp;
+  vector<array<V3,3>> triVN;
   V3 albedoAt(int ti, V3 p) const {
     if (tex && ti < (int)triTextured.size() && triTextured[ti]) {
       const Tri& t = geo[ti];
@@ -532,7 +533,7 @@ struct XField {
 };
 
 static XField bakeGallery(const XScene& sc, int nDiff, int nMirror, int nGlass, int R,
-                          int diffSpp, int dirSamples, uint32_t seed) {
+                          int directSpp, int indirectSpp, int dirSamples, uint32_t seed) {
   XField f;
   f.nLights = (int)sc.lights.size();
   f.R = R;
@@ -565,7 +566,7 @@ static XField bakeGallery(const XScene& sc, int nDiff, int nMirror, int nGlass, 
     gId[grp].push_back((int)i); gAr[grp] += sc.geo[i].area;
   }
   fprintf(stderr, "diffuse areas donut=%.3f plate=%.3f table=%.3f\n", gAr[0], gAr[1], gAr[2]); fflush(stderr);
-  int gN[3] = {(int)lroundf(nDiff * 0.58f), (int)lroundf(nDiff * 0.14f), 0};
+  int gN[3] = {(int)lroundf(nDiff * 0.50f), (int)lroundf(nDiff * 0.24f), 0};
   gN[2] = nDiff - gN[0] - gN[1];
 
   // diffuse surfels: radiance basis per light
@@ -582,10 +583,17 @@ static XField bakeGallery(const XScene& sc, int nDiff, int nMirror, int nGlass, 
     };
     for (int i = 0; i < gN[grp]; i++) {
       int ti = pickTri();
-      const Tri& tr = sc.geo[ti]; V3 n = tr.n;
+      const Tri& tr = sc.geo[ti];
       float u = rng.f(), v = rng.f();
       if (u + v > 1) { u = 1 - u; v = 1 - v; }
       V3 p = tr.a + (tr.b - tr.a) * u + (tr.c - tr.a) * v;
+      // smooth vertex normal at the surfel point (matches Blender smooth shading)
+      V3 n = tr.n;
+      if (ti < (int)sc.triVN.size()) {
+        const auto& vn = sc.triVN[ti];
+        V3 ns = vn[0] * (1.0f - u - v) + vn[1] * u + vn[2] * v;
+        if (len(ns) > 1e-6f) n = nrm(ns);
+      }
       XSurfel q{};
       q.px = p.x; q.py = p.y; q.pz = p.z; q.nx = n.x; q.ny = n.y; q.nz = n.z;
       q.r = sqrtf(2.0f * (float)total / (3.14159265f * max(1, gN[grp])));
@@ -594,27 +602,32 @@ static XField bakeGallery(const XScene& sc, int nDiff, int nMirror, int nGlass, 
       V3 alb = sc.albedoAt(ti, p);
       Shifts sh{rng.f(), rng.f(), rng.f(), rng.f(), rng.f(), rng.f()};
       for (int l = 0; l < f.nLights; l++) {
-        V3 acc(0, 0, 0);
-        for (int k = 0; k < diffSpp; k++) {
-          const Light& Lt = sc.lights[l];
+        const Light& Lt = sc.lights[l];
+        // direct light: many cheap shadow rays for clean penumbra
+        V3 Ldir(0, 0, 0);
+        for (int k = 0; k < directSpp; k++) {
           float lu = fracf(radicalInverse(k + 1, 2) + sh.a);
           float lv = fracf(radicalInverse(k + 1, 3) + sh.b);
           V3 lp = sc.sampleLight(l, lu, lv);
           V3 ld = lp - p; float d2 = dot(ld, ld), dist = sqrtf(d2);
-          V3 Ldir(0, 0, 0);
           if (d2 > 1e-9f) {
             V3 ldir = ld / max(dist, 1e-6f);
             float cosP = dot(n, ldir), cosL = fabsf(dot(Lt.n, ldir));
             if (cosP > 0 && cosL > 0 && !sc.occluded(p + n * 1e-4f, ldir, dist)) {
               float g = cosP * cosL * Lt.area / d2;
-              Ldir = alb * Lt.Le * (g / 3.14159265f);
+              Ldir += alb * Lt.Le * (g / 3.14159265f);
             }
           }
-          V3 dir = cosineDir(n, fracf(radicalInverse(k + 1, 5) + sh.c), fracf(radicalInverse(k + 1, 7) + sh.d));
-          V3 Lind = traceOneLight(sc, p + n * 1e-4f, dir, 4, l, k, false, sh, 0);
-          acc += Ldir + alb * Lind;
         }
-        acc = acc / (float)diffSpp;
+        Ldir = Ldir / (float)directSpp;
+        // indirect: fewer full paths, smooth low-frequency bounce light
+        V3 Lind(0, 0, 0);
+        for (int k = 0; k < indirectSpp; k++) {
+          V3 dir = cosineDir(n, fracf(radicalInverse(k + 1, 5) + sh.c), fracf(radicalInverse(k + 1, 7) + sh.d));
+          Lind += traceOneLight(sc, p + n * 1e-4f, dir, 3, l, k, false, sh, 0);
+        }
+        Lind = Lind / (float)indirectSpp;
+        V3 acc = Ldir + alb * Lind;
         f.data[q.offset + l * 3] = acc.x; f.data[q.offset + l * 3 + 1] = acc.y; f.data[q.offset + l * 3 + 2] = acc.z;
       }
       f.s.push_back(q); done++;
@@ -786,7 +799,7 @@ static const int TILE = 16;
 struct Timings { double keys = 0, sort = 0, blend = 0, total = 0; };
 
 static void renderExt(const XField& f, const XScene& sc, const Cam& cam, int W, int H, const vector<V3>& mul,
-                      vector<float>& out, Timings& tm, int SS = 2) {
+                      vector<float>& out, Timings& tm, int SS = 3) {
   int IW = W * SS, IH = H * SS;
   Cam hc = cam; hc.f *= (float)SS;
   int S = (int)f.s.size();
@@ -855,6 +868,9 @@ static void renderExt(const XField& f, const XScene& sc, const Cam& cam, int W, 
       if (adj.size() <= 1) outline = true;
       tc.use[k] = outline;
     }
+    // No face clipping: splats may spread over the surface; the per-pixel
+    // visibility test below rejects any splat that is not on the visible part.
+    tc.use[0] = tc.use[1] = tc.use[2] = false;
     tc.ok = true;
   }
   auto t0 = chrono::steady_clock::now();
@@ -862,8 +878,9 @@ static void renderExt(const XField& f, const XScene& sc, const Cam& cam, int W, 
   for (int i = 0; i < S; i++) {
     const XSurfel& q = f.s[i];
     V3 n(q.nx, q.ny, q.nz);
-    // backface cull
-    if (dot(n, hc.pos - V3(q.px, q.py, q.pz)) <= 0) { keys[i] = 0xFFFFFFFDu; idx[i] = i; depth[i] = 0; continue; }
+    // backface cull on the surface geometry (smooth normals near a rim can tilt away)
+    V3 gn = sc.geo[q.pad].n;
+    if (dot(gn, hc.pos - V3(q.px, q.py, q.pz)) <= 0) { keys[i] = 0xFFFFFFFDu; idx[i] = i; depth[i] = 0; continue; }
     V3 d(q.px - hc.pos.x, q.py - hc.pos.y, q.pz - hc.pos.z);
     float x = dot(d, hc.right), y = dot(d, hc.up), zz = dot(d, hc.fwd);
     if (zz < 0.05f) { keys[i] = 0xFFFFFFFFu; idx[i] = i; depth[i] = 0; continue; }
@@ -962,7 +979,8 @@ static void renderExt(const XField& f, const XScene& sc, const Cam& cam, int W, 
         int qc = (q.pad < (int)sc.triComp.size()) ? sc.triComp[q.pad] : -1;
         if (qc >= 0 && hComp[p] >= 0 && qc != hComp[p]) continue; // hidden shell / separate part
         float nd = hNx[p] * q.nx + hNy[p] * q.ny + hNz[p] * q.nz;
-        if (nd < 0.85f) continue;
+        if (qc < 0 && nd < 0.85f) continue; // when parts are tracked, depth + part decide
+        if (qc >= 0 && nd < 0.25f) continue;
         float ztol = 1.5f * q.r + 0.012f * z + 0.001f;
         if (fabsf(z - hT[p]) > ztol) continue;
         rgb[3 * p] += w * L.x; rgb[3 * p + 1] += w * L.y; rgb[3 * p + 2] += w * L.z;
@@ -970,10 +988,18 @@ static void renderExt(const XField& f, const XScene& sc, const Cam& cam, int W, 
       }
     }
   }
+  long nUncov = 0, nUncovD = 0, nDark = 0;
   for (int p = 0; p < P; p++) {
-    if (wsum[p] > 1e-8f) { rgb[3 * p] /= wsum[p]; rgb[3 * p + 1] /= wsum[p]; rgb[3 * p + 2] /= wsum[p]; }
-    else rgb[3 * p] = rgb[3 * p + 1] = rgb[3 * p + 2] = 0.0f;
+    if (wsum[p] > 1e-8f) {
+      rgb[3 * p] /= wsum[p]; rgb[3 * p + 1] /= wsum[p]; rgb[3 * p + 2] /= wsum[p];
+      if (hMat[p] == 0 && rgb[3*p] + rgb[3*p+1] + rgb[3*p+2] < 0.05f) nDark++;
+    } else {
+      rgb[3 * p] = rgb[3 * p + 1] = rgb[3 * p + 2] = 0.0f;
+      if (hMat[p] == 0) { nUncov++; }
+      else if (hMat[p] > 0) nUncovD++;
+    }
   }
+  fprintf(stderr, "# coverage: uncovered diffuse=%ld uncovered specular=%ld dark_diffuse=%ld of %d\n", nUncov, nUncovD, nDark, P);
   if (dbgx >= 0) {
     for (int j = 0; j < SS; j++) for (int i2 = 0; i2 < SS; i2++) {
       int xx = dbgx * SS + i2, yy = dbgy * SS + j, p = yy * IW + xx;
@@ -1133,8 +1159,20 @@ static void buildDonutScene(XScene& sc, const Tex* tex) {
         Tri t{a, b, c}; t.finish();
         sc.geo.push_back(t); sc.mat.push_back(0); sc.triAlbedo.push_back(V3(1,1,1));
         sc.triTextured.push_back(1); sc.triGroup.push_back(curGroup);
+        V3 vn3[3];
+        for (int j = 0; j < 3; j++) {
+          vn3[j] = (q[j].vn >= 0 && q[j].vn < (int)N.size()) ? nrm(N[q[j].vn]) : t.n;
+          if (len(vn3[j]) < 1e-6f) vn3[j] = t.n;
+        }
+        sc.triVN.push_back({vn3[0], vn3[1], vn3[2]});
         auto gv = [&](int j) -> pair<float,float> { return (q[j].vt >= 0 && q[j].vt < (int)UV.size()) ? UV[q[j].vt] : make_pair(0.0f, 0.0f); };
         auto u0 = gv(0), u1 = gv(1), u2 = gv(2);
+        // donut UVs are 0..1 in the 2048 px base texture, which sits in the
+        // left 2048 columns of the 2112 px atlas (64 px solid strip on right)
+        if (curGroup == 0) {
+          const float us = 2048.0f / 2112.0f;
+          u0.first *= us; u1.first *= us; u2.first *= us;
+        }
         sc.triUV.push_back({u0.first, u0.second, u1.first, u1.second, u2.first, u2.second});
         int wa = wid(a), wb = wid(b), wc = wid(c);
         int ra = wfind(wa), rb = wfind(wb), rc = wfind(wc);
@@ -1165,9 +1203,10 @@ static void buildDonutScene(XScene& sc, const Tex* tex) {
 
 int main(int argc, char** argv) {
   string mode = argc > 1 ? argv[1] : "solve";
-  int nDiff = 320000, nMirror = 0, nGlass = 0, R = 20;
-  int diffSpp = 56, dirSamples = 0;
-  if (argc > 3 && string(argv[1]) == "solve") { nDiff = atoi(argv[2]); diffSpp = atoi(argv[3]); }
+  int nDiff = 640000, nMirror = 0, nGlass = 0, R = 20;
+  int directSpp = 96, indirectSpp = 32, dirSamples = 0;
+  if (argc > 3 && string(argv[1]) == "solve") { nDiff = atoi(argv[2]); directSpp = atoi(argv[3]); }
+  if (argc > 4 && string(argv[1]) == "solve") indirectSpp = atoi(argv[4]);
   uint32_t seed = 4242;
   const int N = 32, W = 1280, H = 720;
   system("mkdir -p vtf_frames");
@@ -1176,9 +1215,9 @@ int main(int argc, char** argv) {
     Tex tex;
     if (!tex.loadPPM("donut_diff.ppm")) { fprintf(stderr, "no donut_diff.ppm\n"); return 1; }
     XScene sc; buildDonutScene(sc, &tex);
-    printf("# donut scene: %zu tris, %zu lights, nDiff=%d spp=%d\n", sc.geo.size(), sc.lights.size(), nDiff, diffSpp); fflush(stdout);
+    printf("# donut scene: %zu tris, %zu lights, nDiff=%d direct=%d indirect=%d\n", sc.geo.size(), sc.lights.size(), nDiff, directSpp, indirectSpp); fflush(stdout);
     auto t0 = chrono::steady_clock::now();
-    XField f = bakeGallery(sc, nDiff, nMirror, nGlass, R, diffSpp, dirSamples, seed);
+    XField f = bakeGallery(sc, nDiff, nMirror, nGlass, R, directSpp, indirectSpp, dirSamples, seed);
     auto t1 = chrono::steady_clock::now();
     double bakeTime = chrono::duration<double>(t1 - t0).count();
     saveField("donut_field.bin", f);
@@ -1186,8 +1225,8 @@ int main(int argc, char** argv) {
     printf("# baked S=%zu nDiff=%d nMirror=%d nGlass=%d lights=%d bakeTime=%.2f fieldMB=%.2f\n",
            f.s.size(), nDiff, nMirror, nGlass, f.nLights, bakeTime, bytes / 1048576.0); fflush(stdout);
     FILE* j = fopen("vtf_bake_metrics.json", "w");
-    fprintf(j, "{\"width\":%d,\"height\":%d,\"frames\":%d,\"nDiff\":%d,\"nMirror\":%d,\"nGlass\":%d,\"diffSpp\":%d,\"lights\":%d,\"bake_seconds\":%.3f,\"field_mb\":%.3f,\"bake_max_bounces\":4,\"fps\":24}\n",
-            W, H, N, nDiff, nMirror, nGlass, diffSpp, f.nLights, bakeTime, bytes / 1048576.0);
+    fprintf(j, "{\"width\":%d,\"height\":%d,\"frames\":%d,\"nDiff\":%d,\"nMirror\":%d,\"nGlass\":%d,\"directSpp\":%d,\"indirectSpp\":%d,\"lights\":%d,\"bake_seconds\":%.3f,\"field_mb\":%.3f,\"bake_max_bounces\":3,\"fps\":24}\n",
+            W, H, N, nDiff, nMirror, nGlass, directSpp, indirectSpp, f.nLights, bakeTime, bytes / 1048576.0);
     fclose(j);
     return 0;
   }
@@ -1205,7 +1244,7 @@ int main(int argc, char** argv) {
       vector<V3> mul; donutLightState(fr, N, mul);
       vector<float> img; Timings tm;
       auto t0 = chrono::steady_clock::now();
-      renderExt(f, sc, cam, W, H, mul, img, tm, 2);
+      renderExt(f, sc, cam, W, H, mul, img, tm, 3);
       double total = chrono::duration<double>(chrono::steady_clock::now() - t0).count();
       char path[256]; snprintf(path, sizeof(path), "vtf_frames/f_%03d.ppm", fr);
       savePPM(path, img, W, H);
