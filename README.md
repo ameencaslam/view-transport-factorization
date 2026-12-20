@@ -54,11 +54,43 @@ VTF_SS=2 ./vtf cakemain 1920 1080
 
 `cornell` and `cake` write PPM images and a binary field under `cakerun/` or the working directory. `cakeviews` loads `cakerun/cake_field.bin` and writes `cakerun/angles/angle_01.ppm` to `angle_10.ppm`.
 
+
+## Extension: mirrors, glass and animated lights
+
+`vtf_ext.cpp` adds two things the core renderer does not have:
+
+- **Non-diffuse surfaces.** Mirror and glass surfels store a small octahedral directional radiance map (R x R texels, R = 20) instead of one diffuse color per light. The bake traces reflection/refraction at those surfels; the view stage looks up the outgoing direction of the camera ray per surfel. Reflections and refraction (with Fresnel splitting and total internal reflection) are therefore correct for any camera without a re-bake.
+- **Changing lights without a re-bake.** Every surfel stores a linear basis over K lights: its response to each light is baked once (mirrors/glass per directional texel), and a light state is just K multipliers applied at view time.
+
+Run it:
+
+```
+g++ -O3 -march=native -pthread -std=c++17 -o vtf_ext vtf_ext.cpp
+./vtf_ext solve   # bake, compare 4 light states vs own path tracer, render hero views
+./vtf_ext ref     # 480x270 path-traced reference for the default light state
+```
+
+Gallery scene: diffuse room, tilted planar mirror, glass sphere (IOR 1.5), two diffuse cubes, three coloured ceiling lights (warm/red/blue). 2242 triangles. Default field: 180,000 diffuse + 3,600 mirror + 3,000 glass surfels = 186,600 surfels, 103.9 MB.
+
+Measured on 2 vCPU:
+
+| light state | PSNR vs 256-spp path tracer (160x90) | RMSE |
+|---|---|---|
+| all | 28.52 dB | 0.0375 |
+| warm | 30.48 dB | 0.0299 |
+| red | 33.87 dB | 0.0203 |
+| blue | 29.58 dB | 0.0332 |
+
+Bake 179.4 s (including the path-traced references; surfel bake itself is part of the timed loop). View stage at 480x270 with 2x2 supersampling: 0.09 s per light state, field is unchanged between states, so switching or animating lights is a uniform multiply per light (`keys`/`sort`/`blend` split is in `extrun.log`). `extrun/compare_all.png` shows VTF left and path tracer right; `extrun/light_states.png` shows all/warm/red/blue from the same bake.
+
+Known limits: directional maps are low resolution (20x20) and specular surfels are large, so mirror/glass silhouettes are scalloped and glossy detail is blocky at 480x270. The linear light basis scales with the number of lights and bakes each light separately (K = 3 here); it is not a free-form continuous light parameterisation yet.
+
 ## Repository layout
 
 - `THEORY.md`: the paper, with Theorems 1–4, proofs, limits and validation.
 - `REPORT.md`: detailed prototype measurements and what is proven or not.
 - `vtf.cpp`: the renderer, path tracer and test modes.
+- `vtf_ext.cpp`: extension prototype for mirror/glass directional surfels and linear light basis; outputs in `extrun/`.
 - `cake_scene.py`: Blender script that builds the matching cake scene and exports `cake.obj`.
 - `cakerun/`: cake scene assets (`cake.obj`, `cake_diff.ppm` extracted as PPM from the 2k albedo in `models/cake/`), final 1080p renders, comparison sheet and 10-angle sheet.
 - `models/cake/`: source Poly Haven model (`strawberry_chocolate_cake`, CC0).
@@ -71,4 +103,4 @@ VTF_SS=2 ./vtf cakemain 1920 1080
 
 ## Status
 
-Research prototype. Diffuse surfaces, static geometry and static lights. Changing the camera needs no re-bake; changing geometry or lights needs a new bake.
+Research prototype. `vtf.cpp`: diffuse surfaces, static geometry and static lights. `vtf_ext.cpp`: adds mirror/glass directional surfels and switching between K baked lights without a re-bake. Changing the camera needs no re-bake; adding new geometry or new light positions needs a new bake.
