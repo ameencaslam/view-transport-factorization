@@ -165,16 +165,17 @@ Artifacts: `extrun/compare_all.png` (VTF left, PT right), `extrun/light_states.p
 Same scene as the 720p donut run: glazed donut on a plate over a table, three 0.8 m area lights, camera orbiting 360 degrees over 120 frames at 24 fps with animated light colour and strength. Output 1920x1080. Both renderers were configured to be as good as practical on this 2-vCPU machine, without tuning one to look like the other.
 
 - Blender 4.2.9 Cycles, CPU, 2 threads: 32 samples max, adaptive sampling (threshold 0.02, min 16 samples), OpenImageDenoise, up to 12 bounces (4 diffuse, 4 glossy, 4 transmission). 45.6 to 54.3 s per frame, 5718.8 s for 120 frames (47.66 s average).
-- VTF: one bake of 2,000,000 surfels with 48 direct and 24 indirect samples per surfel (216.21 s). View: gather renderer with an adaptive kernel width, 1.4 x surfel radius on small parts, 1.8 on the plate, 2.0 on the table; 6x6 jittered supersampling on edge pixels; 2 threads. 19.8 s per frame, about 2376 s for 120 frames. Total with bake about 2592 s, about 2.2x less than Blender on the same frames.
+- VTF: one bake of 2,000,000 surfels with 48 direct and 24 indirect samples per surfel (216.21 s). View: gather renderer with an adaptive kernel width, 1.4 x surfel radius on small parts, 1.8 on the plate, 2.0 on the table; 8x8 jittered supersampling on edge pixels; 2 threads. 10.7 s per frame, about 1284 s for 120 frames. Total with bake about 1500 s, about 3.8x less than Blender on the same frames.
 
-Quality: mean PSNR 34.26 dB against the Blender frames, min 33.37 dB (frame 90), max 36.48 dB. The metric is a closeness measure to this Blender render with a denoiser, not a ground truth.
+Quality: mean PSNR 34.27 dB against the Blender frames, min 33.38 dB (frame 52), max 36.50 dB. The metric is a closeness measure to this Blender render with a denoiser, not a ground truth.
 
 What is honest about the comparison:
 - Smoothness was the main gap in the first pass. A wider gather kernel smooths the plate and table with no blur penalty on the donut, and matched soft shadows closely. The plate outer rim band is still slightly more mottled than Blender, which has a denoiser.
+- Speed: the first smooth pass marked every pixel where two triangles meet as an edge. The donut has thousands of small triangles, so almost its whole surface took the expensive supersampling path. The edge test now uses the part boundary, depth jump, normal change and lighting jump. Edge pixels fell from about 165,000 to about 36,000 per frame. This made room for 8x8 edge supersampling instead of 6x6 while cutting frame time from 19.8 s to 10.7 s. PSNR stayed the same (34.26 to 34.27 dB).
 - The plate tone is slightly brighter and warmer than Blender's (mean RGB 255, 244, 206 vs 255, 232, 196 at frame 0). A 64-sample reference from our own path tracer sits closer to the VTF value, so this is a renderer tone difference, not a VTF error.
 - No near-black speckle pixels remain in any of the 120 frames. The last ones came from smooth normals at the bottom of the plate rim wall hiding valid surfels; the gather filter now also accepts the face normal and has a last-resort nearest lit surfel on the same part.
 - The scene is all diffuse, so Blender's glossy/transmission and caustic features are not exercised. Its denoiser and adaptive sampling are.
 - VTF's bake covers static geometry, static light positions and diffuse response. Only camera motion and light colour/strength change over the 120 frames.
-- The VTF view time per frame was measured between 16.9 and 21 s across the run; 19.8 s is the average used.
+- The VTF view time per frame was about 10.1 to 12.6 s across the run; 10.7 s is the average used.
 
 Artifacts are in `donut-video-1080p/` (videos, comparison video, contact sheet, crops, metrics, source).

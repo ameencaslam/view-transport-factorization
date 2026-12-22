@@ -1405,7 +1405,12 @@ static void renderGatherAA(const XField& f, const XScene& sc, const Cam& cam, in
     for (int k = 0; k < 2; k++) {
       int q = nb[k];
       if (q < 0) continue;
-      if (hitTri[p] != hitTri[q]) { edge[p] = edge[q] = 1; continue; }
+      // triangle IDs change on every smooth surface, so only a change of part
+      // (object component) is a silhouette. Depth jumps inside one part catch
+      // self-occlusion folds of the donut.
+      int cp = (hitTri[p] >= 0 && hitTri[p] < (int)sc.triComp.size()) ? sc.triComp[hitTri[p]] : -1;
+      int cq = (hitTri[q] >= 0 && hitTri[q] < (int)sc.triComp.size()) ? sc.triComp[hitTri[q]] : -1;
+      if (cp != cq) { edge[p] = edge[q] = 1; continue; }
       if (hitTri[p] < 0) continue;
       float t0v = depth[p], t1v = depth[q];
       if (fabsf(t0v - t1v) > 0.02f * max(t0v, t1v)) edge[p] = edge[q] = 1;
@@ -1417,6 +1422,28 @@ static void renderGatherAA(const XField& f, const XScene& sc, const Cam& cam, in
     }
   }
   int nEdge = 0; for (auto e : edge) nEdge += e;
+  if (getenv("VTF_PROF")) {
+    int cTri=0,cDepth=0,cNorm=0,cLight=0;
+    for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
+      int p = y * W + x;
+      int nb[2] = {x + 1 < W ? p + 1 : -1, y + 1 < H ? p + W : -1};
+      bool a=false,b=false,cc=false,d=false;
+      for (int k = 0; k < 2; k++) { int q = nb[k]; if (q < 0) continue;
+        int cp = (hitTri[p] >= 0 && hitTri[p] < (int)sc.triComp.size()) ? sc.triComp[hitTri[p]] : -1;
+        int cq = (hitTri[q] >= 0 && hitTri[q] < (int)sc.triComp.size()) ? sc.triComp[hitTri[q]] : -1;
+        if (cp != cq) { a=true; continue; }
+        if (hitTri[p] < 0) continue;
+        if (fabsf(depth[p]-depth[q]) > 0.02f*max(depth[p],depth[q])) b=true;
+        if (dot(hitN[p],hitN[q]) < 0.985f) cc=true;
+        float lp = rgb[3*p]+rgb[3*p+1]+rgb[3*p+2], lq = rgb[3*q]+rgb[3*q+1]+rgb[3*q+2];
+        if (fabsf(lp-lq) > 0.12f*(lp+lq)+0.05f) d=true;
+      }
+      cTri+=a; cDepth+=b; cNorm+=cc; cLight+=d;
+    }
+    fprintf(stderr, "# EDGES tri=%d depth=%d norm=%d light=%d total=%d\n", cTri,cDepth,cNorm,cLight,nEdge);
+  }
+  double tBase = chrono::duration<double>(chrono::steady_clock::now() - t0).count();
+  if (getenv("VTF_NOEDGE")) { tm.keys = tBase; tm.total = tBase; out.swap(rgb); return; }
   // refine each edge pixel on an SS x SS grid
   Cam hc = cam; hc.f *= (float)SS;
   int IW = W * SS, IH = H * SS;
@@ -1442,7 +1469,7 @@ static void renderGatherAA(const XField& f, const XScene& sc, const Cam& cam, in
   tm.keys = chrono::duration<double>(chrono::steady_clock::now() - t0).count();
   out.swap(rgb);
   tm.total = chrono::duration<double>(chrono::steady_clock::now() - t0).count();
-  if (nEdge) { } // count kept for logs
+  if (getenv("VTF_PROF")) fprintf(stderr, "# PROF base=%.4f edge=%.4f nEdge=%d of %d SS=%d\n", tBase, tm.total - tBase, nEdge, P, SS);
 }
 
 static void saveField(const string& path, const XField& f) {
@@ -1719,7 +1746,8 @@ int main(int argc, char** argv) {
       Cam cam = makeCam(dc.pos, dc.tgt, dc.fov, H);
       vector<V3> mul; donutLightState(fr, N, mul);
       vector<float> img; Timings tm;
-      renderGatherAA(f, sc, cam, W, H, mul, img, tm, 6);
+      int ss = getenv("VTF_SS") ? atoi(getenv("VTF_SS")) : 8;
+      renderGatherAA(f, sc, cam, W, H, mul, img, tm, ss);
       char path[256]; snprintf(path, sizeof(path), "vtf_frames_1080/f_%03d.ppm", fr);
       savePPM(path, img, W, H);
       printf("# frame %d gather=%.4f\n", fr, tm.total); fflush(stdout);

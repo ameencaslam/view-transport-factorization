@@ -14,7 +14,7 @@ Read the full paper: [THEORY.md](THEORY.md).
 | Textured cake, 1.8M surfels, 1920x1080 | bake 220.3 s; view 1.55 s (2x2 supersampled); PSNR 28.5 dB vs Blender Cycles (192 spp) |
 | Convergence law | max error stays under Λ·r at every density on a smooth analytic field |
 | View scaling | keys and sort linear in surfel count S, independent of pixel count P; no log N term measured |
-| Donut turntable, 1080p, 120 frames | Blender 4.2.9 Cycles with adaptive sampling and denoiser: 5719 s total (47.7 s/frame); VTF: one 216 s bake + about 2380 s for all 120 frames (19.8 s/frame); mean PSNR 34.26 dB vs Blender (min 33.37, max 36.48) |
+| Donut turntable, 1080p, 120 frames | Blender 4.2.9 Cycles with adaptive sampling and denoiser: 5719 s total (47.7 s/frame); VTF: one 216 s bake + about 1284 s for all 120 frames (10.7 s/frame); mean PSNR 34.27 dB vs Blender (min 33.38, max 36.50) |
 
 What is not proven: the view stage is not yet shown to be bandwidth-bound, the field is larger than a BVH (48 bytes per surfel), and only diffuse surfaces are supported. See [THEORY.md](THEORY.md) section 7 and [REPORT.md](REPORT.md).
 
@@ -65,18 +65,18 @@ Settings, set to be good for each renderer:
 | | Blender | VTF |
 |---|---|---|
 | engine | Blender 4.2.9 Cycles, CPU, 2 threads | own C++ gather renderer, 2 threads |
-| quality | 32 samples max, adaptive sampling (threshold 0.02, min 16), OpenImageDenoise, up to 12 bounces (4 diffuse, 4 glossy, 4 transmission) | 2,000,000 surfels baked once (48 direct + 24 indirect samples each, 216.21 s), 6x6 jittered supersampling on edge pixels, adaptive gather kernel 1.4 to 2.0 x surfel radius (wider on the flat plate and table) |
+| quality | 32 samples max, adaptive sampling (threshold 0.02, min 16), OpenImageDenoise, up to 12 bounces (4 diffuse, 4 glossy, 4 transmission) | 2,000,000 surfels baked once (48 direct + 24 indirect samples each, 216.21 s), 8x8 jittered supersampling on edge pixels only, adaptive gather kernel 1.4 to 2.0 x surfel radius (wider on the flat plate and table) |
 | light animation | colour and energy per frame, exact | per-frame multipliers on the baked light basis |
-| frame time | 47.7 s average (45.6 to 54.3 s) | 19.8 s average |
-| 120 frame total | 5719 s (95 min) | about 2376 s (40 min), plus the 216 s bake = 2592 s (43 min) |
+| frame time | 47.7 s average (45.6 to 54.3 s) | 10.7 s average |
+| 120 frame total | 5719 s (95 min) | about 1284 s (21 min), plus the 216 s bake = 1500 s (25 min) |
 
-The VTF bake is paid once and reused for all 120 camera angles and light states. Adding new frames from the same bake costs only the 19.8 s per frame.
+The VTF bake is paid once and reused for all 120 camera angles and light states. Adding new frames from the same bake costs only the 10.7 s per frame.
 
-Result: mean PSNR 34.26 dB against the Blender frames (min 33.37 on frame 90, max 36.48). VTF takes about 1/2.2 of Blender's total time on this 2-vCPU machine. PSNR only says how close VTF is to this Blender render. It does not say which image is closer to the real scene.
+Result: mean PSNR 34.27 dB against the Blender frames (min 33.38 on frame 52, max 36.50). VTF takes about 1/3.8 of Blender's total time on this 2-vCPU machine. PSNR only says how close VTF is to this Blender render. It does not say which image is closer to the real scene.
 
 What the close look shows:
-- Smoothness and soft shadows now match closely. The plate and table are smooth, the cast shadows have the same softness and shape, and the donut and sprinkles match.
-- Edges: the donut and plate silhouettes are anti-aliased with 6x6 jittered supersampling. The plate's outer rim band and its soft shadow line are still slightly more mottled than Blender's clean denoised edge.
+- Smoothness and soft shadows match closely. The plate and table are smooth, the cast shadows have the same softness and shape, and the donut and sprinkles match.
+- Edges: the donut and plate silhouettes are anti-aliased with 8x8 jittered supersampling on the pixels that actually cross a part boundary, depth jump, normal change or lighting jump. The plate's outer rim band and its soft shadow line are still slightly more mottled than Blender's clean denoised edge.
 - VTF's plate is a little brighter and warmer than Blender's (mean RGB 255, 244, 206 vs 255, 232, 196 at frame 0). Our own 64-sample path tracer agrees more with the VTF value there, so this is a tone difference between the two renderers, not a VTF error.
 - Blender's output is clean (the denoiser removes grain). VTF shows very fine grain on close inspection but no black specks in all 120 frames.
 - VTF is diffuse-only here. Blender's full material, bounce and denoiser stack is used, and the scene has no glossy part that would favour Blender more.
