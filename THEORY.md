@@ -2,7 +2,7 @@
 
 ### A theory for rendering that removes the memory-latency wall from the view stage
 
-This paper does four things. It names the exact assumptions the current core rests on. It proves where the memory floor of the current core comes from. It proves a factorization that moves that floor out of the render loop. It states the floor of the new method honestly, and the experiments that can falsify it.
+This paper does four things. It names the exact assumptions the current core rests on. It proves where the memory floor of the current core comes from. It proves a factorization that moves light-transport work out of the render loop. It states the floor of the new method honestly, and the experiments that can falsify it.
 
 Every claim is marked as **Theorem** (proved here), **Consequence**, **Estimate** (arithmetic, not a theorem), or **Open**. Nothing is asserted without one of these marks.
 
@@ -77,7 +77,7 @@ Now define the alternative core. Bake stage uses any tools (rays allowed). Rende
 **Definitions.** A surfel is a surface element with position p_j, normal n_j, radius r_j and a stored radiance function ℓ_j(ω) over outgoing directions (low-order spherical harmonic vector of k coefficients). The transport field is the flat array F = (f_0, …, f_{S−1}) of surfels in a fixed spatial order, each f_j of fixed size. The view stage:
 - **Pass 1 (keys).** Scan F once; for each surfel compute its 2D projected position, tile id and depth bucket id. Write (tile, depth, j) to a key array. Cost: scan(S).
 - **Pass 2 (bucket sort).** Two fixed radix passes on tile bits and depth bits (D passes, D = 2 for typical values). Cost: D · scan(S).
-- **Pass 3 (blend).** Scan the sorted array; read each surfel's SH vector, evaluate ℓ_j at the view direction (k multiply-adds), alpha-composite into tile buffers of size O(tile); write P pixel words. Cost: scan(S) + scan(P).
+- **Pass 3 (blend).** Scan the sorted array; read each surfel's SH vector, evaluate ℓ_j at the view direction (k multiply-adds), blend into tile buffers of size O(tile); write P pixel words. Cost: scan(S) + scan(P).
 
 **Theorem 3.** The view stage computes the discretized image in O(D · S/B + P/B) I/Os for fixed key widths, where D is the number of radix passes for the tile and depth buckets. Its source accesses are sequential in all passes. Its only data-dependent address step is the radix scatter, which is deterministic given the geometry precomputed in Pass 1 and uses a fixed number of passes.
 
@@ -87,7 +87,7 @@ Now define the alternative core. Bake stage uses any tools (rays allowed). Rende
 
 **Consequence 6 (the access pattern).** Every pass is **value-oblivious**: the addresses it reads depend only on array indices. Radiance values never choose an address. Sequential prefetch and wide SIMD apply, in contrast to the dependent load chain of Theorem 2.
 
-**Open.** The radix scatter writes D keys per surfel (charged as sequential passes over the key arrays). The number of passes D, tile size and depth bucket count set the constant. A flat scan–sort–blend view stage is implemented for the Cornell and cake tests in `vtf.cpp`. The donut and mirror/glass prototypes are hybrids: they cast one primary visibility ray per sample through a BVH and read surfels by grid lookup, so they do not demonstrate this I/O bound (see section 7).
+**Open.** The radix scatter writes D keys per surfel (charged as sequential passes over the key arrays). The number of passes D, tile size and depth bucket count set the constant. The prototype uses 4 radix passes of 8 bits over a 32-bit key (tile and depth). A flat scan–sort–blend view stage is implemented for the Cornell and cake tests in `vtf.cpp`; it normalizes by weight and applies the depth test after the sort. The donut and mirror/glass prototypes are hybrids: they cast one primary visibility ray per sample through a BVH and read surfels by grid lookup, so they do not demonstrate this I/O bound (see section 7).
 
 ---
 
@@ -134,7 +134,7 @@ By Theorem 4, S = O(|M|Λ²/ε²). This is a bandwidth model, not a proved lower
 
 **Killed from the view loop:** per-ray tree traversal (A3); per-ray triangle intersection (A2); per-sample transport recomputation (A4); sample-count noise (A5); divergence penalties in the view stage.
 
-**Moved instead of killed:** memory. The field is larger than a BVH, and it must be streamed. LOD pyramids and quantization shrink bytes per surfel; the Ω(S + P) word floor remains.
+**Moved instead of killed:** memory. The field is larger than a BVH, and it must be streamed. LOD pyramids and quantization shrink bytes per surfel; the Ω(S + P) word floor remains for an uncompressed streamed field (Consequence 8 is a model claim, not a theorem for all renderers).
 
 **Kept honestly:** offline bake cost (one-time or per lighting state); the requirement that geometry and materials stay static between views; extra error at sharp edges, hard shadows and mirror-like chains unless a reflective-path budget is added; dynamic rigid objects would need block transforms (not implemented), deforming ones need re-bake.
 
@@ -190,7 +190,7 @@ CPU path tracer, same machine and scene: 128 spp takes 4.30 s and reaches full R
 
 - **Theorem 1 (factorization):** one field, two cameras, no light-transport work in the view loop.
 - **Theorem 3 (cost model), on this implementation:** keys and sort are linear in S (41x and 44x for 40x S), independent of P; blend rises with P; no log N term measured. (S = 10,000 to 400,000, best of 5.)
-- **Theorem 4 (convergence), on a smooth analytic field:** with Lambda = 0.3695, max error stays under Lambda * r at every density tested; max error falls from 0.00661 at r = 5.657 px to 0.00074 at r = 0.354 px. The normalized depth-referenced splat kernel passes; the original alpha-blend kernel fails this test (error floor about 0.05) and was replaced. This tests the splat kernel on one smooth field, not the general bound near hard shadows.
+- **Theorem 4 (convergence), on a smooth analytic field:** with Lambda = 0.3695, max error stays under Lambda * r at every density tested; max error falls from 0.00661 at r = 5.657 px to 0.00074 at r = 0.354 px. This test uses the normalized Gaussian splat path without the depth test (`blendMode 1`, sigma floor 0.9 px); it passes. The original alpha-blend kernel fails this test (error floor about 0.05) and was replaced. This tests the splat kernel on one smooth field, not the general bound near hard shadows.
 - **Speed crossover:** 200x per-view speedup at matched error away from the emitter edge (main camera), and 237x at matched full-image error on the second camera (no emitter edge in frame), against a CPU path tracer on this diffuse scene with an occluder.
 
 **What was not confirmed:**
@@ -204,7 +204,9 @@ CPU path tracer, same machine and scene: 128 spp takes 4.30 s and reaches full R
 
 ## 11. Prototype validation II (textured model, 400k surfels, 10 views)
 
-Second test: a detailed textured model, Poly Haven `strawberry_chocolate_cake` (CC0, 15,608 vertices, 27,054 triangles, 2k base-color texture), rendered at 640x480 on the same 2-vCPU machine. Diffuse only, one 0.5 m square emitter, no denoising, 4 bounces.
+Note: this section reports the first 640x480 cake run. Its log was not kept in the repo, and it used the earlier kernel and depth tolerance. The current code and kernel were run on the same model at 1080p; those results are in `REPORT.md` ("Cake test, 1080p").
+
+Second test: a detailed textured model, Poly Haven `strawberry_chocolate_cake` (CC0, 15,608 vertices, 27,054 triangles, 2k base-color texture), rendered at 640x480 on the same 2-vCPU machine. Diffuse only, one 0.5 m square emitter, no denoising, path depth 4 (up to three indirect diffuse bounces).
 
 One bake: 400,000 surfels (60% cake, 40% ground) covering the 27,054-triangle cake mesh plus the ground plane. Surfel records are still 48 bytes; the field is 19.2 MB. The bake took 46.8 s at 64 samples per surfel. The view stage took 0.09 s per 640x480 frame (3.8 ms keys, 2.0 ms sort, 85.8 ms blend). Ten different camera angles from the same field took 1.08 s total, 0.10 to 0.12 s per view, with no new bake.
 
@@ -222,7 +224,7 @@ One field, ten camera angles around the cake, all 640x480, no re-bake:
 
 ![Ten angles from one field](cakerun/angles/sheet.png)
 
-**What this adds:** the factorization and scan–sort–blend view stage also work for a 27k-triangle textured asset with 400k surfels and 1024 KB of texture detail; once baked, camera motion costs about 0.1 s per frame at 640x480 on 2 vCPUs. **What it does not add:** glossy transport, animated light or geometry, or a measured bandwidth floor.
+**What this adds:** the factorization and scan–sort–blend view stage also work for a 27k-triangle textured asset with 400k surfels and a 2048x2048 base-color texture; once baked, camera motion costs about 0.1 s per frame at 640x480 on 2 vCPUs. This is one first-run result with the old kernel. **What it does not add:** glossy transport, animated light or geometry, or a measured bandwidth floor.
 
 ---
 
@@ -241,4 +243,4 @@ One field, ten camera angles around the cake, all 640x480, no re-bake:
 | Memory smaller than a BVH | false as implemented (48 B per surfel) |
 | Glossy BRDF, animation | exact mirror/glass at view time in `vtf_ext.cpp` (hybrid); no rough glossy BRDF; animation needs re-bake |
 
-The factorization and batched view stage work and are fast. The remaining costs moved to the offline bake and to field size (48 B per surfel). A next theory should attack field compression and bake amortization, and must cover non-diffuse BRDFs and hard edges.
+The factorization and batched view stage work and are fast in the tested scenes. The remaining costs moved to the offline bake and to field size (48 B per surfel). A next theory should attack field compression and bake amortization, and must cover non-diffuse BRDFs and hard edges.

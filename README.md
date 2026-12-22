@@ -2,7 +2,7 @@
 
 A theory and a working CPU prototype for rendering that moves light transport out of the view loop.
 
-The idea: light transport does not depend on the camera. Bake the scene once into a flat **transport field** of surfels. Then render any camera angle by scanning, sorting and blending that field, with no secondary ray tracing, no tree traversal and no Monte Carlo noise in the view stage.
+The idea: light transport does not depend on the camera. Bake the scene once into a flat **transport field** of surfels. Then render any camera angle by scanning, sorting and blending that field. In the pure view stage there is no secondary ray tracing, no tree traversal and no Monte Carlo noise.
 
 The pure scan–sort–blend view stage is in `vtf.cpp` (Cornell room, cake). The donut and mirror/glass prototypes are hybrids: they cast one primary visibility ray per sample through a BVH and read surfels by grid lookup, and the mirror/glass one also casts exact specular rays.
 
@@ -112,7 +112,7 @@ Known limits: static geometry only, diffuse surfaces only, three fixed light pos
 `vtf_ext.cpp` adds mirror/glass transport and a light basis to the diffuse field. The method changed after the first prototype: low-resolution per-surfel directional maps made glass and mirror detail too soft to match the path tracer. The current version keeps the baked diffuse field and resolves specular paths with exact rays at view time.
 
 - **Baked diffuse field with a light basis.** Diffuse surfels (320,000, 32 samples each) store one RGB radiance value per light. Changing light color or intensity is three multipliers at view time; no re-bake.
-- **Exact mirror/glass against that field.** A pixel that sees a mirror or glass surface casts an exact reflection or refraction ray through the scene geometry. A diffuse hit reads the nearest baked surfel basis for the current light state. Fresnel splitting, total internal reflection and recursive bounces are handled exactly. Specular edges are true geometric edges at pixel resolution with 2x2 supersampling.
+- **Exact mirror/glass against that field.** A pixel that sees a mirror or glass surface casts exact reflection or refraction rays through the scene geometry. A diffuse hit reads the nearest baked surfel basis for the current light state. Reflection, refraction, Fresnel splitting and total internal reflection use exact ray tests; recursive branching stops at a fixed budget of 8 path segments. Specular edges are true geometric edges at pixel resolution with 2x2 supersampling.
 - **Splat clipping and visibility.** Diffuse splats are clipped to their face at real outlines and sharp creases, and smooth shared edges stay open for blending. Each subpixel also casts one primary ray and accepts a splat only if it lies on the surface the camera actually sees (same normal and close depth), so a floor splat cannot spill across the bottom of a cube and block the cube face.
 
 Run it:
@@ -136,7 +136,7 @@ Measured on 2 vCPU:
 
 Bake 167.1 s. View at 160x90 with 2x2 supersampling: about 0.26 to 0.27 s; at 480x270: about 1.8 s. The field is unchanged between light states. `extrun/compare_all.png` shows VTF left and path tracer right; `extrun/light_states.png` shows all/warm/red/blue from the same bake.
 
-Known limits: diffuse radiance is stored per surfel and interpolated by nearest surfel, so diffuse shading is smoother than the 256-spp reference and costs 32 samples per surfel at bake. Specular paths are exact at view time; view time at 480x270 is about 1.8 s. This is a hybrid (baked diffuse + exact specular), not a fully baked specular transport field. The light basis covers a fixed set of three lights; a new light position still needs a new bake.
+Known limits: diffuse radiance is stored per surfel and interpolated by nearest surfel, so diffuse shading is smoother than the 256-spp reference and costs 32 samples per surfel at bake. Specular paths are traced at view time up to the 8-segment budget; view time at 480x270 is about 1.8 s. This is a hybrid (baked diffuse + view-time specular rays), not a fully baked specular transport field. The light basis covers a fixed set of three lights; a new light position still needs a new bake.
 
 ## Repository layout
 
