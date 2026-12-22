@@ -6,6 +6,18 @@ The idea: light transport does not depend on the camera. Bake the scene once int
 
 Read the full paper: [THEORY.md](THEORY.md).
 
+## Status: research prototype
+
+This repository is a research prototype that tests one idea with concrete scenes and measurements. It is not a renderer product, a general renderer or a model viewer.
+
+- Each test scene is fixed in code: geometry, scale, materials, lights and camera are set per scene. The donut test always opens `donut_scene.obj` and `donut_diff.ppm`, and its scale, material and UV scale are hard-coded.
+- The loaders are minimal: OBJ and binary PPM for the donut test, its own scene format for the Cornell room and gallery. There is no glb, gltf, fbx or PNG/JPG loader, no scene file to point at another model, and no UI.
+- Materials are diffuse. `vtf_ext.cpp` adds mirror and glass as exact view-time rays. There is no rough metal, no normal map, no depth of field, no motion blur and no changing geometry.
+- Converting another model means exporting it from Blender to OBJ plus a PPM texture, then writing a scene builder for it.
+- All numbers in this README are from measurements on a 2-vCPU machine. PSNR values compare against Blender renders of the same scene, not against ground truth.
+
+What is proven and what is not is listed in [THEORY.md](THEORY.md) section 7 and [REPORT.md](REPORT.md).
+
 ## Results at a glance
 
 | test | result |
@@ -140,4 +152,4 @@ Known limits: diffuse radiance is stored per surfel and interpolated by nearest 
 
 ## Status
 
-Research prototype. `vtf.cpp`: diffuse surfaces, static geometry and static lights. `vtf_ext.cpp`: adds exact mirror/glass rays against the baked diffuse field and switching between K baked lights without a re-bake. Changing the camera or the light state needs no re-bake; adding new geometry or new light positions needs a new bake.
+Research prototype, one hard-coded scene per test (see Status above). `vtf.cpp`: diffuse surfaces, static geometry and static lights. `vtf_ext.cpp`: adds exact mirror/glass rays against the baked diffuse field and switching between K baked lights without a re-bake. Changing the camera or the light state needs no re-bake; adding new geometry or new light positions needs a new bake.
