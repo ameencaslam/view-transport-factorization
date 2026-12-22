@@ -538,6 +538,68 @@ static XField bakeGallery(const XScene& sc, int nDiff, int nMirror, int nGlass, 
     if ((i + 1) % max(1, nDiff / 4) == 0) { fprintf(stderr, "  diffuse %d/%d %.1fs\n", i + 1, nDiff, chrono::duration<double>(chrono::steady_clock::now() - bakeT0).count()); fflush(stderr); }
   }
 
+  // Variance reduction: average each diffuse surfel's light basis with nearby
+  // surfels of the same surface orientation (same normal), 4 passes.
+  {
+    float r = f.s[0].r;
+    float cell = 2.0f * r, rad = 2.0f * r, rad2 = rad * rad;
+    auto hkey = [](int x, int y, int z) -> uint64_t {
+      return ((uint64_t)(x + 100000) * 200003ull + (uint64_t)(y + 100000)) * 200003ull + (uint64_t)(z + 100000);
+    };
+    for (int it = 0; it < 4; it++) {
+      unordered_map<uint64_t, vector<int>> grid;
+      for (int i = 0; i < nDiff; i++) {
+        const XSurfel& q = f.s[i];
+        grid[hkey((int)floorf(q.px / cell), (int)floorf(q.py / cell), (int)floorf(q.pz / cell))].push_back(i);
+      }
+      vector<float> nd = f.data;
+      for (int i = 0; i < nDiff; i++) {
+        const XSurfel& q = f.s[i];
+        int cx = (int)floorf(q.px / cell), cy = (int)floorf(q.py / cell), cz = (int)floorf(q.pz / cell);
+        V3 sum(0, 0, 0); int cnt = 0;
+        for (int dz = -1; dz <= 1; dz++) for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) {
+          auto got = grid.find(hkey(cx + dx, cy + dy, cz + dz));
+          if (got == grid.end()) continue;
+          for (int j : got->second) {
+            const XSurfel& o = f.s[j];
+            if (q.nx * o.nx + q.ny * o.ny + q.nz * o.nz < 0.9f) continue;
+            float ex = o.px - q.px, ey = o.py - q.py, ez = o.pz - q.pz;
+            if (ex * ex + ey * ey + ez * ez > rad2) continue;
+            for (int l = 0; l < f.nLights; l++) {
+              int b = o.offset + l * 3;
+              sum.x += f.data[b]; sum.y += f.data[b + 1]; sum.z += f.data[b + 2];
+            }
+            cnt++;
+          }
+        }
+        if (cnt > 1) for (int l = 0; l < f.nLights; l++) {
+          int b = q.offset + l * 3;
+          // ws are equal-weight per light; sum over lights is averaged per slot
+        }
+        if (cnt > 0) {
+          for (int l = 0; l < f.nLights; l++) {
+            int b = q.offset + l * 3;
+            V3 c(0, 0, 0); int cc2 = 0;
+            for (int dz = -1; dz <= 1; dz++) for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) {
+              auto got = grid.find(hkey(cx + dx, cy + dy, cz + dz));
+              if (got == grid.end()) continue;
+              for (int j : got->second) {
+                const XSurfel& o = f.s[j];
+                if (q.nx * o.nx + q.ny * o.ny + q.nz * o.nz < 0.9f) continue;
+                float ex = o.px - q.px, ey = o.py - q.py, ez = o.pz - q.pz;
+                if (ex * ex + ey * ey + ez * ez > rad2) continue;
+                int bb = o.offset + l * 3;
+                c.x += f.data[bb]; c.y += f.data[bb + 1]; c.z += f.data[bb + 2]; cc2++;
+              }
+            }
+            if (cc2 > 0) { nd[b] = c.x / cc2; nd[b + 1] = c.y / cc2; nd[b + 2] = c.z / cc2; }
+          }
+        }
+      }
+      f.data.swap(nd);
+    }
+  }
+
   // directional surfels for mirror and glass
   auto bakeSpec = [&](int count, const vector<int>& ids, double area, int m) {
     int stride = R * R * 3 * f.nLights;
@@ -639,6 +701,32 @@ struct DiffGrid {
       next[i] = head[c]; head[c] = i;
     }
   }
+  V3 evalDiffuse(const XField& f, int ti, V3 p, const vector<V3>& mul) const {
+    int cx = max(0, min(nx - 1, (int)((p.x - mn.x) / cell)));
+    int cy = max(0, min(ny - 1, (int)((p.y - mn.y) / cell)));
+    int cz = max(0, min(nz - 1, (int)((p.z - mn.z) / cell)));
+    V3 sum(0, 0, 0); float sw = 0.0f;
+    const float inv2s2 = 1.0f / (2.0f * 0.05f * 0.05f);
+    for (int dz = -1; dz <= 1; dz++) for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) {
+      int x = cx + dx, y = cy + dy, z = cz + dz;
+      if (x < 0 || x >= nx || y < 0 || y >= ny || z < 0 || z >= nz) continue;
+      for (int i = head[(z * ny + y) * nx + x]; i >= 0; i = next[i]) {
+        const XSurfel& q = f.s[i];
+        if (q.pad != ti) continue;
+        float ex = q.px - p.x, ey = q.py - p.y, ez = q.pz - p.z;
+        float w = expf(-(ex * ex + ey * ey + ez * ez) * inv2s2);
+        for (int l = 0; l < f.nLights; l++) {
+          int b = q.offset + l * 3;
+          sum.x += w * mul[l].x * f.data[b]; sum.y += w * mul[l].y * f.data[b + 1]; sum.z += w * mul[l].z * f.data[b + 2];
+        }
+        sw += w;
+      }
+    }
+    if (sw > 1e-6f) return sum / sw;
+    int si = nearest(f, ti, p);
+    if (si < 0) return V3(0, 0, 0);
+    return evalSurfel(f, f.s[si], mul, V3(0, 0, 0));
+  }
   int nearest(const XField& f, int ti, V3 p) const {
     int cx = max(0, min(nx - 1, (int)((p.x - mn.x) / cell)));
     int cy = max(0, min(ny - 1, (int)((p.y - mn.y) / cell)));
@@ -675,9 +763,7 @@ static V3 evalHybrid(const XScene& sc, const XField& f, const DiffGrid& g, const
   const Tri& tr = sc.geo[ti];
   int m = sc.mat[ti];
   if (m == 0) {
-    int si = g.nearest(f, ti, p);
-    if (si < 0) return V3(0, 0, 0);
-    return evalSurfel(f, f.s[si], mul, V3(0, 0, 0));
+    return g.evalDiffuse(f, ti, p, mul);
   }
   V3 ng = tr.n;
   V3 N = dot(d, ng) < 0 ? ng : ng * -1.0f;

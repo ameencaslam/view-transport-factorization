@@ -244,7 +244,8 @@ struct Scene {
     if (ti < (int)triAlbedo.size()) return triAlbedo[ti];
     return V3(albedo, albedo, albedo);
   }
-  V3 traceRadiance(Ray r, int maxBounce, RNG& rng, bool primary = false, int k = -1) const {
+  V3 traceRadiance(Ray r, int maxBounce, RNG& rng, bool primary = false, int k = -1, const float* hs = nullptr) const {
+    auto frac = [](float x) { return x - floorf(x); };
     V3 L(0, 0, 0), thr(1, 1, 1);
     for (int b = 0; b < maxBounce; b++) {
       float t; int ti;
@@ -262,6 +263,7 @@ struct Scene {
         if (quad) {
           const Tri& t0 = tris[lightTris[0]]; const Tri& t2 = tris[lightTris[1]];
           float u = radicalInverse(k + 1 + 17 * b, 2), v = radicalInverse(k + 1 + 17 * b, 3);
+          if (hs) { u = frac(u + hs[0]); v = frac(v + hs[1]); }
           lp = t0.a + (t0.b - t0.a) * u + (t2.c - t0.a) * v;
         } else {
           int li = lightTris[rng.next() % lightTris.size()];
@@ -289,6 +291,7 @@ struct Scene {
       // cosine-weighted bounce
       float u1 = k >= 0 ? radicalInverse(k + 1 + 31 * b, 5) : rng.f();
       float u2 = k >= 0 ? radicalInverse(k + 1 + 31 * b, 7) : rng.f();
+      if (k >= 0 && hs) { u1 = frac(u1 + hs[2]); u2 = frac(u2 + hs[3]); }
       float r2 = sqrtf(u1), phi = 6.2831853f * u2;
       float lx = r2 * cosf(phi), ly = r2 * sinf(phi), lz = sqrtf(max(0.0f, 1 - u1));
       V3 w = n;
@@ -303,6 +306,7 @@ struct Scene {
 };
 
 static void buildCornell(Scene& s) {
+  s.bakeBounces = 3;
   // room interior [0,1]^3, open towards +z camera. Quad order defines inward normals.
   V3 p000(0, 0, 0), p100(1, 0, 0), p110(1, 1, 0), p010(0, 1, 0);
   V3 p001(0, 0, 1), p101(1, 0, 1), p111(1, 1, 1), p011(0, 1, 1);
@@ -378,6 +382,8 @@ static Field bakeCornell(const Scene& sc, int S, int spp, uint32_t seed) {
       p = V3(-3.0f + 6.0f * hu, -3.0f + 6.0f * hv, 0.0f);
       pn = V3(0, 0, 1);
     }
+    float hs[4] = {rng.f(), rng.f(), rng.f(), rng.f()};
+    auto frac = [](float x) { return x - floorf(x); };
     V3 acc(0, 0, 0);
     for (int k = 0; k < spp; k++) {
       V3 n = pn;
@@ -387,7 +393,7 @@ static Field bakeCornell(const Scene& sc, int S, int spp, uint32_t seed) {
         V3 lp;
         if (sc.lightTris.size() == 2) {
           const Tri& t2 = sc.tris[sc.lightTris[1]];
-          float lu = radicalInverse(k + 1, 2), lv = radicalInverse(k + 1, 3);
+          float lu = frac(radicalInverse(k + 1, 2) + hs[0]), lv = frac(radicalInverse(k + 1, 3) + hs[1]);
           lp = lt.a + (lt.b - lt.a) * lu + (t2.c - lt.a) * lv;
         } else {
           int li = sc.lightTris[rng.next() % sc.lightTris.size()];
@@ -413,20 +419,20 @@ static Field bakeCornell(const Scene& sc, int S, int spp, uint32_t seed) {
         }
       }
       // cosine sample around the normal, low-discrepancy when k is given
-      float u1 = radicalInverse(k + 1, 5), u2 = radicalInverse(k + 1, 7);
+      float u1 = frac(radicalInverse(k + 1, 5) + hs[2]), u2 = frac(radicalInverse(k + 1, 7) + hs[3]);
       float r2 = sqrtf(u1), phi = 6.2831853f * u2;
       float lx = r2 * cosf(phi), ly = r2 * sinf(phi), lz = sqrtf(max(0.0f, 1 - u1));
       V3 a3 = fabsf(n.x) > 0.9f ? V3(0, 1, 0) : V3(1, 0, 0);
       V3 uu = nrm(cross(a3, n)), vv = cross(n, uu);
       V3 dir = nrm(uu * lx + vv * ly + n * lz);
-      acc += sc.traceRadiance(Ray{p + n * 1e-3f, dir}, sc.bakeBounces, rng, false, k);
+      acc += sc.traceRadiance(Ray{p + n * 1e-3f, dir}, sc.bakeBounces, rng, false, k, hs);
     }
     V3 alb = sc.albedoAt(triId, p);
     V3 L(alb.x * acc.x / (float)spp, alb.y * acc.y / (float)spp, alb.z * acc.z / (float)spp);
     Surfel& q = f.s[i];
     q.px = p.x; q.py = p.y; q.pz = p.z;
     q.nx = pn.x; q.ny = pn.y; q.nz = pn.z;
-    q.r = sc.triSurfelR[triId] > 0 ? sc.triSurfelR[triId] : f.nominalR; q.pad = 0;
+    q.r = sc.triSurfelR[triId] > 0 ? sc.triSurfelR[triId] : f.nominalR; q.pad = (triId < (int)sc.triGround.size() && sc.triGround[triId]) ? 1.0f : 0.0f;
     q.lr = L.x; q.lg = L.y; q.lb = L.z; q.pad2 = 0.0f;
     f.maxR = max(f.maxR, q.r);
   }
@@ -447,7 +453,7 @@ static Field bakeCornell(const Scene& sc, int S, int spp, uint32_t seed) {
         const Surfel& q = f.s[i];
         grid[key((int)floorf(q.px / cell), (int)floorf(q.py / cell), (int)floorf(q.pz / cell))].push_back(i);
       }
-      int iters = (r > 3.0f * radii.front()) ? 16 : 2;
+      int iters = (radii.size() == 1) ? 16 : ((r > 3.0f * radii.front()) ? 32 : 2);
       for (int it = 0; it < iters; it++) {
         vector<Surfel> nf = f.s;
         for (int i : ids) {
@@ -509,7 +515,7 @@ static void radixSort(vector<uint32_t>& keys, vector<uint32_t>& idx, vector<uint
 
 static const int TILE = 16;
 
-static void renderVTF(const Field& f, const Cam& cam, int W, int H, vector<float>& out, Timings& tm, float sigmaScale = 0.8f, int blendMode = 2) {
+static void renderVTF(const Field& f, const Cam& cam, int W, int H, vector<float>& out, Timings& tm, float sigmaScale = 0.75f, int blendMode = 2, vector<float>* outCov = nullptr) {
   const int S = (int)f.s.size();
   const int TX = (W + TILE - 1) / TILE, TY = (H + TILE - 1) / TILE;
   struct Screen { float sx, sy, pr; };
@@ -574,7 +580,7 @@ static void renderVTF(const Field& f, const Cam& cam, int W, int H, vector<float
     int i = (int)idx[k];
     const Surfel& q = f.s[i];
     const Screen& sc = scr[i];
-    float sigma = max(sc.pr * (blendMode == 2 ? 0.50f : sigmaScale), blendMode == 2 ? 0.5f : 0.9f);
+    float sigma = max(sc.pr * sigmaScale, blendMode == 2 ? 0.65f : 0.9f);
     float inv2s2 = 1.0f / (2.0f * sigma * sigma);
     float reach = 4.0f * sigma;
     int x0 = max(0, (int)floorf(sc.sx - reach)), x1 = min(W - 1, (int)ceilf(sc.sx + reach));
@@ -671,6 +677,10 @@ static void renderVTF(const Field& f, const Cam& cam, int W, int H, vector<float
         }
       }
     }
+  }
+  if (outCov) {
+    outCov->assign(P, 0.0f);
+    for (int p = 0; p < P; p++) outCov->at(p) = min(1.0f, wsum[p]);
   }
   out.swap(rgb);
   tm.tBlend = chrono::duration<double>(chrono::steady_clock::now() - t2).count();
@@ -959,6 +969,7 @@ static void buildCakeScene(Scene& s, const string& objPath, const Tex* tex, int 
   float cakeArea = 0; for (size_t i = 0; i < s.tris.size(); i++) cakeArea += s.tris[i].area;
   size_t g0 = s.tris.size();
   s.addQuad(V3(-3, -3, 0), V3(3, -3, 0), V3(3, 3, 0), V3(-3, 3, 0), false);
+  s.triGround.resize(s.tris.size(), 0);
   float groundArea = 0; for (size_t i = g0; i < s.tris.size(); i++) groundArea += s.tris[i].area;
   // 70% of the surfel budget goes to the cake, 30% to the ground
   float nCake = 0.50f * S, nGround = 0.50f * S;
@@ -979,7 +990,7 @@ static void buildCakeScene(Scene& s, const string& objPath, const Tex* tex, int 
   for (size_t i = e0; i < s.tris.size(); i++) s.triAlbedo[i] = V3(0, 0, 0);
   s.Le = V3(10, 10, 10);
   s.albedo = 0.6f;
-  s.bakeBounces = 4;
+  s.bakeBounces = 3;
   s.finalize();
 }
 
@@ -1000,12 +1011,38 @@ static void boxDown(const vector<float>& src, int SW, int SH, int SS, vector<flo
 }
 static void renderSS(const Field& f, const Cam& cam, int W, int H, vector<float>& img, Timings& tm) {
   int SS = max(1, outSS);
-  if (SS == 1) { renderVTF(f, cam, W, H, img, tm); return; }
-  vector<float> hi; Timings th;
-  Cam hc = cam; hc.f *= (float)SS; // keep the same field of view at the higher internal resolution
-  renderVTF(f, hc, W * SS, H * SS, hi, th);
-  tm = th;
-  boxDown(hi, W * SS, H * SS, SS, img, W, H);
+  bool split = false;
+  for (const Surfel& q : f.s) if (q.pad > 0.5f) { split = true; break; }
+  if (!split) {
+    if (SS == 1) { renderVTF(f, cam, W, H, img, tm); return; }
+    vector<float> hi; Timings th;
+    Cam hc = cam; hc.f *= (float)SS;
+    renderVTF(f, hc, W * SS, H * SS, hi, th);
+    tm = th;
+    boxDown(hi, W * SS, H * SS, SS, img, W, H);
+    return;
+  }
+  // Two layers: large ground surfels are composited behind the fine cake
+  // surfels, so their wide footprints cannot bleed over the cake silhouette.
+  Field fg, fc;
+  fg.eTris = f.eTris; fg.Le = f.Le; fc.eTris = f.eTris; fc.Le = f.Le;
+  for (const Surfel& q : f.s) { if (q.pad > 0.5f) fg.s.push_back(q); else fc.s.push_back(q); }
+  int IW = W * SS, IH = H * SS;
+  Cam hc = cam; hc.f *= (float)SS;
+  vector<float> g, c, cov; Timings tg, tc;
+  renderVTF(fg, hc, IW, IH, g, tg, 0.75f);
+  renderVTF(fc, hc, IW, IH, c, tc, 1.15f, 2, &cov);
+  vector<float> hi(3 * (size_t)IW * IH);
+  for (int p = 0; p < IW * IH; p++) {
+    float a = cov[p] > 0.05f ? 1.0f : 0.0f;
+    hi[3 * p] = a * c[3 * p] + (1 - a) * g[3 * p];
+    hi[3 * p + 1] = a * c[3 * p + 1] + (1 - a) * g[3 * p + 1];
+    hi[3 * p + 2] = a * c[3 * p + 2] + (1 - a) * g[3 * p + 2];
+  }
+  tm = tg;
+  tm.tKeys += tc.tKeys; tm.tSort += tc.tSort; tm.tBlend += tc.tBlend; tm.total += tc.total;
+  if (SS == 1) { img.swap(hi); return; }
+  boxDown(hi, IW, IH, SS, img, W, H);
 }
 static int modeCake(int S, int sppBake, int W, int H) {
   Tex tex;

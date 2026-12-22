@@ -1,12 +1,12 @@
 loaded 400000 surfels, 2 emitter tris
-# angle 01 pos=(0.360,-0.460,0.300) view=0.0989 keys=0.0074 sort=0.0023 blend=0.0892
-# angle 02 pos=(0.561,-0.161,0.300) view=0.0944 keys=0.0068 sort=0.0021 blend=0.0856
-# angle 03 pos=(0.549,0.200,0.300) view=0.0948 keys=0.0069 sort=0.0026 blend=0.0853
-# angle 04 pos=(0.327,0.484,0.300) view=0.0959 keys=0.0069 sort=0.0024 blend=0.0865
-# angle 05 pos=(-0.020,0.584,0.300) view=0.0907 keys=0.0068 sort=0.0023 blend=0.0817
-# angle 06 pos=(-0.360,0.460,0.300) view=0.0955 keys=0.0067 sort=0.0027 blend=0.0860
-# angle 07 pos=(-0.561,0.161,0.300) view=0.0907 keys=0.0069 sort=0.0024 blend=0.0814
-# angle 08 pos=(-0.549,-0.200,0.300) view=0.0921 keys=0.0069 sort=0.0022 blend=0.0830
-# angle 09 pos=(-0.327,-0.484,0.300) view=0.1002 keys=0.0069 sort=0.0024 blend=0.0910
-# angle 10 pos=(0.020,-0.584,0.300) view=0.0890 keys=0.0068 sort=0.0022 blend=0.0800
-# angles total=0.9703 avgBest=0.0942
+# angle 01 pos=(0.360,-0.460,0.300) view=0.4978 keys=0.0046 sort=0.0022 blend=0.4910
+# angle 02 pos=(0.561,-0.161,0.300) view=0.4964 keys=0.0039 sort=0.0023 blend=0.4901
+# angle 03 pos=(0.549,0.200,0.300) view=0.4910 keys=0.0040 sort=0.0023 blend=0.4848
+# angle 04 pos=(0.327,0.484,0.300) view=0.4910 keys=0.0044 sort=0.0021 blend=0.4845
+# angle 05 pos=(-0.020,0.584,0.300) view=0.5004 keys=0.0042 sort=0.0023 blend=0.4939
+# angle 06 pos=(-0.360,0.460,0.300) view=0.4992 keys=0.0043 sort=0.0022 blend=0.4927
+# angle 07 pos=(-0.561,0.161,0.300) view=0.4972 keys=0.0039 sort=0.0022 blend=0.4911
+# angle 08 pos=(-0.549,-0.200,0.300) view=0.4867 keys=0.0040 sort=0.0023 blend=0.4805
+# angle 09 pos=(-0.327,-0.484,0.300) view=0.4841 keys=0.0044 sort=0.0021 blend=0.4776
+# angle 10 pos=(0.020,-0.584,0.300) view=0.4859 keys=0.0042 sort=0.0020 blend=0.4796
+# angles total=5.0614 avgBest=0.4930

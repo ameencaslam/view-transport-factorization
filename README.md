@@ -24,8 +24,8 @@ What is proven and what is not is listed in [THEORY.md](THEORY.md) section 7 and
 
 | test | result |
 |---|---|
-| Diffuse Cornell room, 150k surfels, 200x150 (current code) | bake 43.4 s; view 22.4 ms (main) and 18.5 ms (second camera); about 37x faster per view at matched error away from the emitter edge (main camera), about 25x on its full image, and about 60x on the second camera full image (estimated) vs a CPU path tracer |
-| Textured cake, 1.8M surfels, 1920x1080 | bake 220.3 s; view 1.55 s (2x2 supersampled); PSNR 28.5 dB vs Blender Cycles (192 spp) |
+| Diffuse Cornell room, 150k surfels, 200x150 (current code) | bake 60.3 s; view 29.1 ms (main) and 24.5 ms (second camera); about 83x faster per view at matched error away from the emitter edge (main camera), about 21x on its full image, and about 107x on the second camera full image (estimated) vs a CPU path tracer |
+| Textured cake, 1.8M surfels, 1920x1080 | bake 233.0 s; view 3.20 s (2x2 supersampled); PSNR 28.20 dB vs Blender Cycles (192 spp) |
 | Convergence law | max error stays under Λ·r at every density on a smooth analytic field |
 | View scaling | keys and sort linear in surfel count S, independent of pixel count P; no log N term measured |
 | Donut turntable, 1080p, 120 frames | Blender 4.2.9 Cycles with adaptive sampling and denoiser: 5719 s total (47.7 s/frame); VTF: one 216 s bake + about 1284 s for all 120 frames (10.7 s/frame); mean PSNR 34.27 dB vs Blender (min 33.38, max 36.50) |
@@ -129,14 +129,14 @@ Measured on 2 vCPU:
 
 | light state | PSNR vs 256-spp path tracer (160x90) | RMSE |
 |---|---|---|
-| all | 37.43 dB | 0.0135 |
-| warm | 37.36 dB | 0.0136 |
-| red | 41.62 dB | 0.0083 |
-| blue | 39.08 dB | 0.0111 |
+| all | 37.26 dB | 0.01371 |
+| warm | 37.24 dB | 0.01375 |
+| red | 41.55 dB | 0.00837 |
+| blue | 39.11 dB | 0.01108 |
 
-Bake 167.1 s. View at 160x90 with 2x2 supersampling: about 0.26 to 0.27 s; at 480x270: about 1.8 s. The field is unchanged between light states. `extrun/compare_all.png` shows VTF left and path tracer right; `extrun/light_states.png` shows all/warm/red/blue from the same bake.
+Bake 170.6 s. View at 160x90 with 2x2 supersampling: about 0.45 to 0.54 s; at 480x270: about 3.2 s. The field is unchanged between light states. `extrun/compare_all.png` shows VTF left and path tracer right; `extrun/light_states.png` shows all/warm/red/blue from the same bake.
 
-Known limits: diffuse radiance is stored per surfel and interpolated by nearest surfel, so diffuse shading is smoother than the 256-spp reference and costs 32 samples per surfel at bake. Specular paths are traced at view time up to the 8-segment budget; view time at 480x270 is about 1.8 s. This is a hybrid (baked diffuse + view-time specular rays), not a fully baked specular transport field. The light basis covers a fixed set of three lights; a new light position still needs a new bake.
+Known limits: diffuse radiance is stored per surfel and blended from nearby surfels on the hit triangle; it costs 32 samples per surfel at bake. Specular paths are traced at view time up to the 8-segment budget; view time at 480x270 is about 3.2 s. This is a hybrid (baked diffuse + view-time specular rays), not a fully baked specular transport field. The light basis covers a fixed set of three lights; a new light position still needs a new bake.
 
 ## Repository layout
 

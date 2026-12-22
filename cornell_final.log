@@ -1,21 +1,21 @@
-bake=43.425s view(keys=0.0013 sort=0.0006 blend=0.0205 total=0.0224) S=150000
-# cornell W=200 H=150 S=150000 surfels=150000 bakeSpp=256 bakeTime=43.425 vtfView=0.0224 refSpp=1024 refTime=43.524 vtfVsRefRMSE=0.07679 maxAbs=2.0000
-# max_linear vtf=8.000 ref=8.000 pixels_over_0.5=240 nonlight_rmse=0.04702 nonlight_mean_vtf=0.3499 nonlight_mean_ref=0.3871
-# excluding_dilated_light rmse=0.04342 channels_over_0.05=16725 of 62064
-# px(80,60) vtf=0.4867 ref=0.5480
-# px(40,30) vtf=0.5015 ref=0.5333
-# px(120,90) vtf=0.3301 ref=0.3934
-# px(80,20) vtf=0.2664 ref=0.2832
-# px(80,100) vtf=0.1299 ref=0.1731
+bake=60.311s view(keys=0.0012 sort=0.0006 blend=0.0274 total=0.0291) S=150000
+# cornell W=200 H=150 S=150000 surfels=150000 bakeSpp=256 bakeTime=60.311 vtfView=0.0291 refSpp=1024 refTime=43.483 vtfVsRefRMSE=0.07584 maxAbs=2.2693
+# max_linear vtf=8.000 ref=8.000 pixels_over_0.5=267 nonlight_rmse=0.03562 nonlight_mean_vtf=0.3952 nonlight_mean_ref=0.3871
+# excluding_dilated_light rmse=0.02579 channels_over_0.05=2382 of 62064
+# px(80,60) vtf=0.5201 ref=0.5480
+# px(40,30) vtf=0.5499 ref=0.5333
+# px(120,90) vtf=0.3625 ref=0.3934
+# px(80,20) vtf=0.3301 ref=0.2832
+# px(80,100) vtf=0.1501 ref=0.1731
 spp,time_s,rmse_full,rmse_away_edges
-1,0.0476,0.26194,0.18010
-2,0.0942,0.19770,0.12878
-4,0.1855,0.13924,0.09131
-8,0.3670,0.09795,0.06399
-16,0.7255,0.06869,0.04605
-32,1.4212,0.04902,0.03263
-64,2.7989,0.03666,0.02356
-128,5.5225,0.02572,0.01704
-256,10.9857,0.02008,0.01268
-512,21.8407,0.01462,0.00983
-# view2 VTF viewBest=0.0185 fullRMSE=0.05155 awayEdgesRMSE=0.04901 refTime=46.106
+1,0.0469,0.26194,0.18010
+2,0.0936,0.19770,0.12878
+4,0.1854,0.13924,0.09131
+8,0.3663,0.09795,0.06399
+16,0.7213,0.06869,0.04605
+32,1.4287,0.04902,0.03263
+64,2.8077,0.03666,0.02356
+128,5.5402,0.02572,0.01704
+256,10.9916,0.02008,0.01268
+512,21.8381,0.01462,0.00983
+# view2 VTF viewBest=0.0245 fullRMSE=0.03810 awayEdgesRMSE=0.02666 refTime=46.073

@@ -175,27 +175,27 @@ A renderer built to this paper does not become infinitely fast. Its view stage i
 
 ## 10. Prototype validation I (C++17, 2 vCPU, diffuse Cornell room)
 
-Working code: `vtf.cpp` (current code, `cornell_final.log`). One camera-independent bake, two cameras, diffuse Cornell room with an occluding box, 200x150 px. Field: 150,000 surfels, 48 bytes each (7.2 MB). Bake: 43.4 s at 256 samples per surfel. Emitter polygons rasterized analytically in the view stage. Left: VTF. Right: 1024-spp path tracer. Top: main camera. Bottom: second camera, same field.
+Working code: `vtf.cpp` (current code, `cornell_final.log`). One camera-independent bake, two cameras, diffuse Cornell room with an occluding box, 200x150 px. Field: 150,000 surfels, 48 bytes each (7.2 MB). Bake: 60.3 s at 256 samples per surfel, path depth 3. Emitter polygons rasterized analytically in the view stage. Left: VTF. Right: 1024-spp path tracer. Top: main camera. Bottom: second camera, same field.
 
 ![VTF vs path tracer, two cameras](cornell_sheet.png)
 
 | view | VTF view time | full-image RMSE vs 1024-spp PT | RMSE away from emitter edge |
 |---|---|---|---|
-| main camera | 22.4 ms | 0.0768 | 0.0434 |
-| second camera | 18.5 ms | 0.0516 | 0.0490 |
+| main camera | 29.1 ms | 0.0758 | 0.0258 |
+| second camera | 24.5 ms | 0.0381 | 0.0267 |
 
-CPU path tracer, same machine and scene (current code): 128 spp takes 5.65 s and reaches full RMSE 0.0257 (away from edge 0.0170); 16 spp takes 0.75 s and reaches 0.0687 (away 0.0461). With the current kernel a 22.4 ms VTF view reaches away-from-edge RMSE 0.0434, between 16 and 32 spp (**about 37x faster per view**), and full RMSE 0.0768, between 8 and 16 spp (about 25x). The second-camera full image reaches 0.0516 at 18.5 ms, close to 32-spp full error 0.0490 at 1.50 s on the main camera (about 60x if that time is used as a proxy). The current VTF image is about 10 percent darker on average than the current path tracer; see REPORT.md. Bake break-even against 128-spp PT is about 8 views; a 64-spp bake would take about 11 s if time scaled with samples (estimate, not run in this log) and would break even in about 2 views.
+CPU path tracer, same machine and scene (current code): 128 spp takes 5.54 s and reaches full RMSE 0.0257 (away from edge 0.0170); 64 spp takes 2.81 s and reaches away 0.0236; 32 spp takes 1.43 s and reaches away 0.0326; 16 spp takes 0.72 s and reaches full 0.0687 (away 0.0461). With the current kernel a 29.1 ms VTF view reaches away-from-edge RMSE 0.0258, between 32 and 64 spp (**about 83x faster per view**), and full RMSE 0.0758, between 8 and 16 spp (about 21x). The second-camera full image reaches 0.0381 at 24.5 ms, close to 64-spp full error 0.0367 at 2.81 s on the main camera (about 107x if that time is used as a proxy). The VTF mean is close to the path tracer (0.395 vs 0.387 on non-light pixels). Bake break-even against 128-spp PT is about 11 views; a 64-spp bake would take about 15 s if time scaled with samples (estimate, not run in this log) and would break even in about 3 views.
 
 **What the tests confirmed (code and logs):**
 
 - **Theorem 1 (factorization):** one field, two cameras, no light-transport work in the view loop.
 - **Theorem 3 (cost model), on this implementation:** keys and sort are linear in S (41x and 44x for 40x S), independent of P; blend rises with P; no log N term measured. (S = 10,000 to 400,000, best of 5.)
 - **Theorem 4 (convergence), on a smooth analytic field:** with Lambda = 0.3695, max error stays under Lambda * r at every density tested; max error falls from 0.00661 at r = 5.657 px to 0.00074 at r = 0.354 px. This test uses the normalized Gaussian splat path without the depth test (`blendMode 1`, sigma floor 0.9 px); it passes. The original alpha-blend kernel fails this test (error floor about 0.05) and was replaced. This tests the splat kernel on one smooth field, not the general bound near hard shadows.
-- **Speed crossover:** about 37x per-view speedup at matched error away from the emitter edge (main camera), about 25x on its full image, and about 60x at matched full-image error on the second camera (no emitter edge in frame; PT time proxied from the main-camera convergence table), against a CPU path tracer on this diffuse scene with an occluder. These are the current-code numbers.
+- **Speed crossover:** about 83x per-view speedup at matched error away from the emitter edge (main camera), about 21x on its full image, and about 107x at matched full-image error on the second camera (no emitter edge in frame; PT time proxied from the main-camera convergence table), against a CPU path tracer on this diffuse scene with an occluder. These are the current-code numbers.
 
 **What was not confirmed:**
 
-- **Consequence 8 (bandwidth floor):** not measured. No hardware counters on this machine; at S = 400,000 the 320x240 view took 0.0948 s and touched 20,428,800 key/surf bytes, about 216 MB/s effective, well below sequential bandwidth. This implementation is still bound by blend arithmetic and scatter, not sequential bandwidth.
+- **Consequence 8 (bandwidth floor):** not measured. No hardware counters on this machine; at S = 400,000 the 320x240 view took 0.0948 s and touched 20,428,800 key/surf bytes, about 216 MB/s effective, well below sequential bandwidth. This implementation is still bound by blend arithmetic and scatter, not sequential bandwidth. (Scaling run before the kernel width change.)
 - **Caveats on scope:** this prototype is `vtf.cpp` (Cornell and cake). The donut and mirror/glass renderers are separate hybrid prototypes (primary BVH rays plus surfel lookup), not the pure scan–sort–blend stage.
 - **Memory:** 48 bytes per surfel is more than a BVH for this room. Compression was not tried.
 - **Generality:** diffuse surfaces only. No glossy or mirror BRDF, no animation. Hard silhouettes still show a small bleed.
@@ -204,25 +204,25 @@ CPU path tracer, same machine and scene (current code): 128 spp takes 5.65 s and
 
 ## 11. Prototype validation II (textured model, 400k surfels, 10 views)
 
-Second test, rerun with the current code (`cakerun/vtf_640.log`, `cakerun/angles.log`): a detailed textured model, Poly Haven `strawberry_chocolate_cake` (CC0, 15,608 vertices, 27,054 triangles, 2k base-color texture), rendered at 640x480 on the same 2-vCPU machine. Diffuse only, one 0.5 m square emitter, no denoising, path depth 4 (up to three indirect diffuse bounces), 1x view sampling.
+Second test, rerun with the current code (`cakerun/vtf_640.log`, `cakerun/angles.log`): a detailed textured model, Poly Haven `strawberry_chocolate_cake` (CC0, 15,608 vertices, 27,054 triangles, 2k base-color texture), rendered at 640x480 on the same 2-vCPU machine. Diffuse only, one 0.5 m square emitter, no denoising, path depth 4 (up to three indirect diffuse bounces), 2x2 view supersampling, cake and ground composited as two layers.
 
-One bake: 400,000 surfels (50% cake, 50% ground) covering the 27,054-triangle cake mesh plus the ground plane. Surfel records are still 48 bytes; the field is 19.2 MB. The bake took 44.0 s at 64 samples per surfel. The view stage took about 0.08 s per 640x480 frame (6.4 ms keys, 2.0 ms sort, 68.7 ms blend). Ten different camera angles from the same field took 0.97 s total, about 0.09 to 0.10 s per view, with no new bake.
+One bake: 400,000 surfels (50% cake, 50% ground) covering the 27,054-triangle cake mesh plus the ground plane. Surfel records are still 48 bytes; the field is 19.2 MB. The bake took 45.1 s at 64 samples per surfel. The view stage took about 0.47 s per 640x480 frame (4.3 ms keys, 2.1 ms sort, 461 ms blend). Ten different camera angles from the same field took 5.06 s total, about 0.49 s per view, with no new bake.
 
 ![VTF vs Blender Cycles](cakerun/compare.png)
 
 | metric (sRGB, full frame, vs Blender Cycles) | value |
 |---|---|
-| RMSE | 0.0685 |
-| MAE | 0.0259 |
-| PSNR | 23.29 dB |
+| RMSE | 0.0623 |
+| MAE | 0.0351 |
+| PSNR | 24.11 dB |
 
-Against the repo's own path tracer at 32 spp, RMSE is 0.0586 (13.6 s for that reference). The Blender reference image is the same 640x480 frame at 256 spp, 4 bounces; the earlier Blender timing on this machine was 42.1 s per frame and 382.5 MB peak RAM. VTF used 69.5 MB peak RAM in the old run (not re-measured). Bake plus one view is about 44.0 s, close to one Blender frame at 42.1 s; the difference appears on repeat views. The remaining visual gap is a softer contact shadow and slightly lower saturation in the darkest red areas. Framing, geometry, light direction and texture layout match. The earlier first-pass run of this test (PSNR 17.89 dB) is superseded by this run.
+Against the repo's own path tracer at 32 spp, RMSE is 0.0678 (13.5 s for that reference). The Blender reference image is the same 640x480 frame at 256 spp, 4 bounces; the earlier Blender timing on this machine was 42.1 s per frame and 382.5 MB peak RAM. VTF used 69.5 MB peak RAM in the old run (not re-measured). Bake plus one view is about 45.6 s, close to one Blender frame at 42.1 s; the difference appears on repeat views. The remaining visual gap is mostly tone and contrast differences in the dark red areas. The earlier first-pass run of this test (PSNR 17.89 dB) and the single-layer run (23.29 dB) are superseded by this run.
 
 One field, ten camera angles around the cake, all 640x480, no re-bake:
 
 ![Ten angles from one field](cakerun/angles/sheet.png)
 
-**What this adds:** the factorization and scan–sort–blend view stage also work for a 27k-triangle textured asset with 400k surfels and a 2048x2048 base-color texture; once baked, camera motion costs about 0.09 s per frame at 640x480 on 2 vCPUs. **What it does not add:** glossy transport, animated light or geometry, or a measured bandwidth floor.
+**What this adds:** the factorization and scan–sort–blend view stage also work for a 27k-triangle textured asset with 400k surfels and a 2048x2048 base-color texture; once baked, camera motion costs about 0.47 s per frame at 640x480 with 2x2 supersampling on 2 vCPUs. **What it does not add:** glossy transport, animated light or geometry, or a measured bandwidth floor.
 
 ---
 
@@ -233,9 +233,9 @@ One field, ten camera angles around the cake, all 640x480, no re-bake:
 | Theorem 1, one bake serves all cameras | confirmed in code (Cornell two views, cake ten views, donut 120 frames) |
 | Theorem 3, scan–sort–blend view cost | keys/sort linear in S (41x and 51x for 40x S), independent of P; blend scales with P (3.3x for 16x P); no log N in measurement; measured on `vtf.cpp` only |
 | Theorem 4, deterministic error bound | passes on one smooth analytic field; steepens to 0.94 slope from 0.9-px kernel floor; fails near hard shadow edges in practice (not tested) |
-| Speed crossover vs CPU path tracer | current code: about 37x (away from emitter edge, main camera), about 25x (full image, main camera), about 60x (full image, second camera, PT time proxied) per view on diffuse Cornell scene |
-| Textured asset (640x480, 400k surfels, current code) | 44.0 s bake, 0.08 s per view, PSNR 23.29 dB vs Blender Cycles, RMSE 0.0685; see REPORT.md and `cakerun/vtf_640.log` |
-| Textured cake, 1080p, 1.8M surfels | 220.3 s bake, 1.55 s per view, PSNR 28.52 dB vs Blender Cycles (see REPORT.md) |
+| Speed crossover vs CPU path tracer | current code: about 83x (away from emitter edge, main camera), about 21x (full image, main camera), about 107x (full image, second camera, PT time proxied) per view on diffuse Cornell scene |
+| Textured asset (640x480, 400k surfels, current code) | 45.1 s bake, 0.47 s per view (2x2 SS), PSNR 24.11 dB vs Blender Cycles, RMSE 0.0623; see REPORT.md and `cakerun/vtf_640.log` |
+| Textured cake, 1080p, 1.8M surfels | 233.0 s bake, 3.20 s per view, PSNR 28.20 dB vs Blender Cycles (see REPORT.md) |
 | Donut turntable, 1080p, 120 frames | 216 s bake, 10.7 s per frame, mean PSNR 34.27 dB vs Blender Cycles; hybrid view (primary rays), see REPORT.md |
 | Consequence 8, bandwidth-bound view | not measured |
 | Memory smaller than a BVH | false as implemented (48 B per surfel) |
