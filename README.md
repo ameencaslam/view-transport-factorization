@@ -14,6 +14,7 @@ Read the full paper: [THEORY.md](THEORY.md).
 | Textured cake, 1.8M surfels, 1920x1080 | bake 220.3 s; view 1.55 s (2x2 supersampled); PSNR 28.5 dB vs Blender Cycles (192 spp) |
 | Convergence law | max error stays under Λ·r at every density on a smooth analytic field |
 | View scaling | keys and sort linear in surfel count S, independent of pixel count P; no log N term measured |
+| Donut turntable, 1080p, 120 frames | Blender 4.2.9 Cycles with adaptive sampling and denoiser: 5719 s total (47.7 s/frame); VTF: one 166 s bake + about 1080 s for all 120 frames (9.0 s/frame); mean PSNR 34.05 dB vs Blender (min 33.05, max 36.51) |
 
 What is not proven: the view stage is not yet shown to be bandwidth-bound, the field is larger than a BVH (48 bytes per surfel), and only diffuse surfaces are supported. See [THEORY.md](THEORY.md) section 7 and [REPORT.md](REPORT.md).
 
@@ -54,6 +55,39 @@ VTF_SS=2 ./vtf cakemain 1920 1080
 
 `cornell` and `cake` write PPM images and a binary field under `cakerun/` or the working directory. `cakeviews` loads `cakerun/cake_field.bin` and writes `cakerun/angles/angle_01.ppm` to `angle_10.ppm`.
 
+
+## Donut turntable, 1080p, 120 frames (Blender vs VTF)
+
+An honest, best-effort comparison on a scene where Blender is strong: a static donut, plate and table with an orbiting camera and three area lights that animate colour and strength. Both renderers get the same scene description and the same 120 frames.
+
+Settings, set to be good for each renderer:
+
+| | Blender | VTF |
+|---|---|---|
+| engine | Blender 4.2.9 Cycles, CPU, 2 threads | own C++ gather renderer, 2 threads |
+| quality | 32 samples max, adaptive sampling (threshold 0.02, min 16), OpenImageDenoise, up to 12 bounces (4 diffuse, 4 glossy, 4 transmission) | 2,000,000 surfels baked once (48 direct + 16 indirect samples each, 166.12 s), 4x4 jittered supersampling on edge pixels, gather kernel 0.7 x surfel radius |
+| light animation | colour and energy per frame, exact | per-frame multipliers on the baked light basis |
+| frame time | 47.7 s average (45.6 to 54.3 s) | 9.0 s average |
+| 120 frame total | 5719 s (95 min) | about 1080 s (18 min), plus the 166 s bake = 1246 s (21 min) |
+
+The VTF bake is paid once and reused for all 120 camera angles and light states. Adding new frames from the same bake costs only the 9.0 s per frame.
+
+Result: mean PSNR 34.05 dB against the Blender frames (min 33.05 on frame 90, max 36.51). VTF takes about 1/4.6 of Blender's total time on this 2-vCPU machine. PSNR only says how close VTF is to this Blender render. It does not say which image is closer to the real scene.
+
+What the close look shows:
+- VTF matches the lighting, colours, overall tone and cast shadows closely.
+- Blender's output is clean (the denoiser removes grain). VTF shows fine speckle and mottling on the plate and a slightly softer, noisier plate rim and donut silhouette edge.
+- VTF is diffuse-only here. Blender's full material, bounce and denoiser stack is used, and the scene has no glossy part that would favour Blender more.
+
+Files in `donut-video-1080p/`:
+- `blender_1080p.mp4`, `vtf_1080p.mp4`: full 120 frame videos, 1920x1080, 24 fps.
+- `compare_1080p.mp4`: Blender left, VTF right, 960x540 each.
+- `contact_sheet_1080p.png`: frames 0, 30, 60 and 90, Blender top row, VTF bottom row.
+- `frame000_side_by_side_1080p.png`, `rim_crop_1080p_1to1.png`, `rim_crop_1080p_2x.png`: stills and native-pixel crops.
+- `metrics_1080p.json`, `per_frame_metrics_1080p.csv`: settings, times and per-frame PSNR.
+- `blender_donut_1080.py`, `vtf_donut_1080.cpp`: the exact source used for both renders.
+
+Known limits: static geometry only, diffuse surfaces only, three fixed light positions (brightness and colour may change), one indirect diffuse bounce in the bake, no depth of field, no motion blur, no environment light. These match the 720p run in `donut-video/`.
 
 ## Extension: mirrors, glass and animated lights
 

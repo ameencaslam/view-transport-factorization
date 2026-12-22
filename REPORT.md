@@ -159,3 +159,20 @@ Trade-offs and limits:
 - Animated geometry is still unsupported.
 
 Artifacts: `extrun/compare_all.png` (VTF left, PT right), `extrun/light_states.png` (same bake, four light states), `extrun.log`.
+
+## Donut turntable, 1080p, 120 frames (honest comparison)
+
+Same scene as the 720p donut run: glazed donut on a plate over a table, three 0.8 m area lights, camera orbiting 360 degrees over 120 frames at 24 fps with animated light colour and strength. Output 1920x1080. Both renderers were configured to be as good as practical on this 2-vCPU machine, without tuning one to look like the other.
+
+- Blender 4.2.9 Cycles, CPU, 2 threads: 32 samples max, adaptive sampling (threshold 0.02, min 16 samples), OpenImageDenoise, up to 12 bounces (4 diffuse, 4 glossy, 4 transmission). 45.6 to 54.3 s per frame, 5718.8 s for 120 frames (47.66 s average).
+- VTF: one bake of 2,000,000 surfels with 48 direct and 16 indirect samples per surfel (166.12 s). View: gather renderer, 4x4 jittered supersampling on edge pixels, gather sigma 0.7 x surfel radius, 2 threads. About 9.0 s per frame, about 1080 s for 120 frames. Total with bake about 1246 s, about 4.6x less than Blender on the same frames.
+
+Quality: mean PSNR 34.05 dB against the Blender frames, min 33.05 dB (frame 90), max 36.51 dB (frame 12). The metric is a closeness measure to this Blender render with a denoiser, not a ground truth.
+
+What is honest about the comparison:
+- PSNR here is high partly because both images agree on smooth low-frequency lighting. Close inspection still shows VTF speckle and mottling on the plate, a noisier and slightly softer plate rim, and a slightly softer donut silhouette. Blender's image is clean.
+- The scene is all diffuse, so Blender's glossy/transmission and caustic features are not exercised. Its denoiser and adaptive sampling are.
+- VTF's bake covers static geometry, static light positions and diffuse response. Only camera motion and light colour/strength change over the 120 frames.
+- The VTF view time estimate is wall time per rendered frame from the run; per-frame timing jitter was about 8.8 to 9.3 s.
+
+Artifacts are in `donut-video-1080p/` (videos, comparison video, contact sheet, crops, metrics, source).
