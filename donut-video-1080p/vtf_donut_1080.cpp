@@ -210,7 +210,7 @@ static inline bool refractDir(V3 d, V3 n, float cosi, float eta, float cosT, V3&
 
 struct Light { V3 p0, e1, e2, n; float area; V3 Le; };
 struct Shifts { float a, b, c, d, e, f; };
-static int g_dbg=0; static float g_dbgx=-1,g_dbgy=-1; static float g_dbgpx=-1,g_dbgpy=-1;
+static thread_local int g_dbg=0; static float g_dbgx=-1,g_dbgy=-1; static float g_dbgpx=-1,g_dbgpy=-1;
 #ifndef SKIP_DOWN
 #define SKIP_DOWN 0
 #endif
@@ -1154,16 +1154,55 @@ struct GGrid {
   }
 };
 
+// Smooth the baked lighting field: averaging each surfel's radiance with its
+// nearby neighbours on the same part and facing removes per-surfel Monte Carlo
+// noise (blotches) while the albedo texture stays sharp.
+static void smoothField(XField& f, const XScene& sc, int passes, float rscale) {
+  GGrid g; g.build(f);
+  int nc = 3 * f.nLights;
+  vector<float> out(f.data.size());
+  for (int pass = 0; pass < passes; pass++) {
+    #pragma omp parallel for schedule(dynamic, 2048)
+    for (int i = 0; i < (int)f.s.size(); i++) {
+      const XSurfel& q = f.s[i];
+      if (q.mat != 0) { for (int k = 0; k < nc; k++) out[q.offset + k] = f.data[q.offset + k]; continue; }
+      int comp = (q.pad < (int)sc.triComp.size()) ? sc.triComp[q.pad] : -1;
+      float rad = rscale * q.r;
+      int cnt = 0; double acc[9] = {0};
+      g.forCells(V3(q.px, q.py, q.pz), rad, [&](int j) {
+        if (j == i) return;
+        const XSurfel& o = f.s[j];
+        if (o.mat != 0) return;
+        int oc = (o.pad < (int)sc.triComp.size()) ? sc.triComp[o.pad] : -1;
+        if (comp >= 0 && oc >= 0 && comp != oc) return;
+        float nd = q.nx * o.nx + q.ny * o.ny + q.nz * o.nz;
+        if (nd < 0.9f) return;
+        float dx = o.px - q.px, dy = o.py - q.py, dz = o.pz - q.pz;
+        if (dx * dx + dy * dy + dz * dz > rad * rad) return;
+        for (int k = 0; k < nc; k++) acc[k] += f.data[o.offset + k];
+        cnt++;
+      });
+      for (int k = 0; k < nc; k++)
+        out[q.offset + k] = cnt ? (float)((f.data[q.offset + k] + acc[k]) / (cnt + 1)) : f.data[q.offset + k];
+    }
+    f.data.swap(out);
+  }
+}
+
 static V3 gatherDiffuse(const XScene& sc, const XField& f, const GGrid& g, const vector<V3>& mul,
                         int ti, V3 p, V3 nhit) {
   int comp = (ti < (int)sc.triComp.size()) ? sc.triComp[ti] : -1;
+  // Smooth vertex normals tilt near a silhouette. Accept a surfel if it faces the
+  // interpolated normal or the true face normal of the hit triangle.
+  V3 ngeo = sc.geo[ti].n;
   auto ok = [&](int i, float& d2, float& off) {
     const XSurfel& q = f.s[i];
     if (q.pad < 0 || q.pad >= (int)sc.geo.size()) return false;
     int qc = (q.pad < (int)sc.triComp.size()) ? sc.triComp[q.pad] : -1;
     if (comp >= 0 && qc >= 0 && comp != qc) return false;
     float nd = q.nx * nhit.x + q.ny * nhit.y + q.nz * nhit.z;
-    if (nd < 0.70f) return false;
+    float ndg = fabsf(q.nx * ngeo.x + q.ny * ngeo.y + q.nz * ngeo.z);
+    if (nd < 0.70f && ndg < 0.80f) return false;
     // a surfel with no light at all sits in a fully hidden cavity (under the plate); skip it
     if (!g.nonzero[i]) return false;
     float ex = q.px - p.x, ey = q.py - p.y, ez = q.pz - p.z;
@@ -1196,6 +1235,21 @@ static V3 gatherDiffuse(const XScene& sc, const XField& f, const GGrid& g, const
         if (d2 < id2 && d2 <= 4.0f * q.r * q.r) { id2 = d2; ib = i; }
       });
     }
+    if (ib < 0) {
+      // last resort: nearest lit surfel on the same part, any facing, within 8 cm
+      for (float rad = 0.02f; rad <= 0.08f && ib < 0; rad *= 2.0f) {
+        g.forCells(p, rad, [&](int i) {
+          const XSurfel& q = f.s[i];
+          if (q.pad < 0 || q.pad >= (int)sc.geo.size()) return;
+          if (!g.nonzero[i]) return;
+          int qc = (q.pad < (int)sc.triComp.size()) ? sc.triComp[q.pad] : -1;
+          if (comp >= 0 && qc >= 0 && comp != qc) return;
+          float ex = q.px - p.x, ey = q.py - p.y, ez = q.pz - p.z;
+          float d2 = ex * ex + ey * ey + ez * ez;
+          if (d2 < id2 && d2 <= rad * rad) { id2 = d2; ib = i; }
+        });
+      }
+    }
     if (ib >= 0) { best = ib; fallbackUsed = true; }
   }
   if (g_dbg) {
@@ -1204,9 +1258,25 @@ static V3 gatherDiffuse(const XScene& sc, const XField& f, const GGrid& g, const
     fprintf(stderr, "DBG hit ti=%d comp=%d nhit=(%.2f %.2f %.2f) p=(%.3f %.3f %.3f) best=%d fallback=%d n=(%.2f %.2f %.2f) r=%.4f L=(%.2f %.2f %.2f) off=%d\n",
       ti, comp, nhit.x, nhit.y, nhit.z, p.x, p.y, p.z, best, fallbackUsed, q?q->px:0, q?q->py:0, q?q->pz:0, q?q->nx:0, q?q->ny:0, q?q->nz:0, q?q->r:0, Lb.x, Lb.y, Lb.z, q?q->offset:-1);
   }
+  if (g_dbg) {
+    fprintf(stderr, "DBG2 ngeo=(%.2f %.2f %.2f) ti=%d\n", ngeo.x, ngeo.y, ngeo.z, ti);
+    int shown = 0;
+    g.forCells(p, 0.02f, [&](int i) {
+      if (shown >= 8) return;
+      const XSurfel& q = f.s[i];
+      int qc = (q.pad < (int)sc.triComp.size()) ? sc.triComp[q.pad] : -1;
+      if (qc != comp) return;
+      float dx=q.px-p.x, dy=q.py-p.y, dz=q.pz-p.z;
+      fprintf(stderr, "DBG3 q=(%.3f %.3f %.3f) n=(%.2f %.2f %.2f) r=%.4f nz=%d d=%.4f nd=%.2f ndg=%.2f\n",
+        q.px, q.py, q.pz, q.nx, q.ny, q.nz, q.r, (int)g.nonzero[i], sqrtf(dx*dx+dy*dy+dz*dz),
+        q.nx*nhit.x+q.ny*nhit.y+q.nz*nhit.z, fabsf(q.nx*ngeo.x+q.ny*ngeo.y+q.nz*ngeo.z));
+      shown++;
+    });
+  }
   if (best < 0) return V3(0, 0, 0);
   br = f.s[best].r;
-  float sigma = max(0.7f * br, 0.0008f);
+  float fac = getenv("VTF_SIG") ? (float)atof(getenv("VTF_SIG")) : (br > 0.002f ? 2.0f : (br > 0.0009f ? 1.8f : 1.4f));
+  float sigma = max(fac * br, 0.0008f);
   float R = 2.5f * sigma, inv2 = 1.0f / (2.0f * sigma * sigma);
   V3 acc(0, 0, 0); float ws = 0.0f;
   g.forCells(p, R, [&](int i) {
@@ -1631,7 +1701,7 @@ int main(int argc, char** argv) {
       Cam cam = makeCam(dc.pos, dc.tgt, dc.fov, H);
       vector<V3> mul; donutLightState(fr, N, mul);
       vector<float> img; Timings tm;
-      renderGatherAA(f, sc, cam, W, H, mul, img, tm, 4);
+      renderGatherAA(f, sc, cam, W, H, mul, img, tm, 6);
       g_dbgx = -1;
     }
     return 0;
@@ -1640,6 +1710,7 @@ int main(int argc, char** argv) {
     Tex tex; tex.loadPPM("donut_diff.ppm");
     XScene sc; buildDonutScene(sc, &tex);
     XField f = loadField("donut_field.bin");
+    { const char* sp = getenv("VTF_SMOOTH"); int spn = sp ? atoi(sp) : 0; if (spn > 0) smoothField(f, sc, spn, getenv("VTF_SMOOTH_R") ? (float)atof(getenv("VTF_SMOOTH_R")) : 1.8f); }
     int a = argc > 2 ? atoi(argv[2]) : 0;
     int b = argc > 3 ? atoi(argv[3]) : a + 1;
     system("mkdir -p vtf_frames_1080");
@@ -1648,7 +1719,7 @@ int main(int argc, char** argv) {
       Cam cam = makeCam(dc.pos, dc.tgt, dc.fov, H);
       vector<V3> mul; donutLightState(fr, N, mul);
       vector<float> img; Timings tm;
-      renderGatherAA(f, sc, cam, W, H, mul, img, tm, 4);
+      renderGatherAA(f, sc, cam, W, H, mul, img, tm, 6);
       char path[256]; snprintf(path, sizeof(path), "vtf_frames_1080/f_%03d.ppm", fr);
       savePPM(path, img, W, H);
       printf("# frame %d gather=%.4f\n", fr, tm.total); fflush(stdout);
