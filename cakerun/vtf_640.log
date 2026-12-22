@@ -1,0 +1,4 @@
+obj loaded: 15608 verts, 15509 uv, 27054 tris
+cakeArea=0.1453 groundArea=36.00 rCake=0.00068 rGround=0.01070 wGround=0.00404
+# cake W=640 H=480 SS=1 S=400000 surfels=400000 bakeSpp=64 bakeTime=43.962 vtfViewBest=0.0771 keys=0.0064 sort=0.0020 blend=0.0687 fieldBytes=19200000 tris=27058
+# cakePT spp=32 time=13.606 rmse_vs_vtf=0.05858

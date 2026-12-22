@@ -16,46 +16,47 @@ Verdict: **the view-stage claims are supported by working code and quantitative 
    - the first surfel at a pixel sets its reference depth and normal; later surfels accumulate only if they are not farther than the depth tolerance: `8r + 0.003 z + 0.0002` for similar normals (dot > 0.85), and `r + 0.0008 z + 0.0002` for different normals. This removes occluded surface bleed (a box occluder works);
    - colour is the weight-normalized average of the accepted surfels, so there is no alpha saturation bias.
 2. **Second scene.** A diffuse box (x 0.25..0.45, y 0..0.35, z 0.25..0.5) was added inside the room. The ceiling now has a hole so the light quad is flush with it, with no near-field NEE singularity.
-3. **Emitters are analytic polygons in the view stage.** Surfel sampling covers reflecting surfaces only (S surfels, 48 bytes each). Emitter triangles travel with the field as a tiny polygon list and are projected, 4x4 supersampled, depth-tested against the surfel layer and composited. This removed the 1 px halo and cut full-image RMSE from 0.15 to 0.065 (main view) and 0.025 (second view). Cost: 2 triangles.
+3. **Emitters are analytic polygons in the view stage.** Surfel sampling covers reflecting surfaces only (S surfels, 48 bytes each). Emitter triangles travel with the field as a tiny polygon list and are projected, 4x4 supersampled, depth-tested against the surfel layer and composited. This removed the 1 px halo; current-code RMSE is in the table below. Cost: 2 triangles.
 4. **Bake noise.** Neighbour smoothing: each surfel's radiance is averaged with same-radius surfels within 2.2r, for 2 iterations (16 for the larger radius groups). The example uses 256 bake samples.
 
 ## Example: diffuse Cornell room with an occluding box, 200x150, 2 vCPU
 
-One camera-independent bake: S = 150,000 surfels, 7.2 MB field, 36.7 s at 256 spp.
+One camera-independent bake: S = 150,000 surfels, 7.2 MB field, 43.4 s at 256 spp (current code, `cornell_final.log`).
 Two different cameras use the same field.
 
 | view | VTF view time | full-image RMSE vs 1024-spp PT | RMSE away from emitter edge |
 |---|---|---|---|
-| main camera (light in frame) | 21.5 ms | 0.0650 | 0.0138 |
-| second camera (light off frame) | 18.1 ms | 0.0249 | 0.0179 |
+| main camera (light in frame) | 22.4 ms | 0.0768 | 0.0434 |
+| second camera (light off frame) | 18.5 ms | 0.0516 | 0.0490 |
 
-Reference: CPU path tracer, same scene, 200x150, 1024 spp reference (33.6 s per image).
+Reference: CPU path tracer, same scene, 200x150, 1024 spp reference (43.5 s per image).
 
-PT convergence on the main camera (same run):
+PT convergence on the main camera (same run, current code):
 
 | PT spp | time (s) | full RMSE | RMSE away from edge |
 |---|---|---|---|
-| 16 | 0.57 | 0.0655 | 0.0401 |
-| 32 | 1.12 | 0.0451 | 0.0287 |
-| 64 | 2.19 | 0.0351 | 0.0205 |
-| 128 | 4.30 | 0.0242 | 0.0150 |
-| 256 | 8.51 | 0.0186 | 0.0112 |
-| 512 | 16.87 | 0.0133 | 0.0086 |
+| 16 | 0.75 | 0.0687 | 0.0461 |
+| 32 | 1.50 | 0.0490 | 0.0326 |
+| 64 | 2.91 | 0.0367 | 0.0236 |
+| 128 | 5.65 | 0.0257 | 0.0170 |
+| 256 | 11.04 | 0.0201 | 0.0127 |
+| 512 | 22.16 | 0.0146 | 0.0098 |
 
-- Away from the emitter boundary, a 21.5 ms VTF view matches 128-spp PT (4.30 s, RMSE 0.0150): **200x faster per view**.
-- On the second camera (no emitter edge in frame) the full image matches 128-spp PT (0.0249 vs 0.0242 at 4.30 s): **237x faster per view**.
-- On the main camera's full image, the 21.5 ms VTF view matches about 16-spp PT (0.0655 at 0.57 s): **26x faster**. The remaining full-image error is 76 pixels with a channel above 0.5, along the box silhouette and top edge, where the half-surfel-radius kernel (0.5 px floor) and the box corner z-tolerance bleed a little. This is a real discretization limit of the current kernel.
-- Bake is not free: 36.7 s for this field. Break-even against 128-spp PT (4.3 s per frame) is about 9 views (36.7 / (4.3 - 0.0215)). A 64-spp bake would take about 9 s if time scaled linearly with samples (estimate, not run in this log) and would break even in about 2–3 views; its error was not measured here.
+- Away from the emitter boundary, the 22.4 ms VTF view matches PT between 16 and 32 spp (about 17 spp, about 0.84 s by linear interpolation): **about 37x faster per view**.
+- On the main camera's full image, the 22.4 ms view matches PT between 8 and 16 spp (about 12 spp, about 0.56 s): **about 25x faster**. The remaining full-image error is 240 pixels with a channel above 0.5, along the box silhouette and top edge, where the half-surfel-radius kernel (0.5 px floor) and the box corner z-tolerance bleed a little.
+- On the second camera (no emitter edge in frame), full RMSE is 0.0516 at 18.5 ms. Against the main-camera convergence table that is close to 32-spp full error 0.0490 at 1.50 s: about 60x faster per view if the main-camera time is used as a proxy.
+- The current VTF image is about 10 percent darker on average than the current path tracer (mean 0.350 vs 0.387 on non-light pixels); this is part of the remaining RMSE.
+- Bake is not free: 43.4 s for this field. Break-even against 128-spp PT (5.65 s per frame) is about 8 views (43.4 / (5.65 - 0.0224)). A 64-spp bake would take about 11 s if time scaled linearly with samples (estimate, not run in this log) and would break even in about 2 views; its error was not measured here.
 
 Images: `cornell_sheet.png` (left VTF, right PT; top main camera, bottom second camera).
 
-## Test 1: convergence law (Theorem 4), normalized splat, 256x256, analytic smooth field
+## Test 1: convergence law (Theorem 4), normalized splat, 256x256, analytic smooth field (current code, `errorlaw.log`)
 
 Lambda = 0.3695 measured numerically. `errorlaw.log`:
 
 | m | S | r (px) | RMSE | max error | Lambda * r |
 |---|---|---|---|---|---|
-| 32 | 1024 | 5.657 | 0.00058 | 0.00661 | 0.01633 |
+| 32 | 1024 | 5.657 | 0.00057 | 0.00661 | 0.01633 |
 | 64 | 4096 | 2.828 | 0.00019 | 0.00289 | 0.00817 |
 | 128 | 16384 | 1.414 | 0.00007 | 0.00107 | 0.00408 |
 | 256 | 65536 | 0.707 | 0.00004 | 0.00075 | 0.00204 |
@@ -71,23 +72,23 @@ Scaling with S (P = 76,800):
 
 | S | keys (s) | sort (s) | blend (s) | total (s) |
 |---|---|---|---|---|
-| 10000 | 0.000075 | 0.000044 | 0.012236 | 0.012355 |
-| 25000 | 0.000193 | 0.000108 | 0.014610 | 0.014911 |
-| 100000 | 0.000773 | 0.000433 | 0.020805 | 0.022011 |
-| 400000 | 0.003109 | 0.001942 | 0.061283 | 0.066334 |
+| 10000 | 0.000079 | 0.000045 | 0.009928 | 0.010052 |
+| 25000 | 0.000202 | 0.000111 | 0.011325 | 0.011638 |
+| 100000 | 0.000804 | 0.000454 | 0.017651 | 0.018909 |
+| 400000 | 0.003257 | 0.002286 | 0.089241 | 0.094784 |
 
-- Keys and sort are linear in S (41x and 44x for 40x S). No log N term. PASS.
-- Blend grows sublinearly (5x for 40x S). The blend loop skips surfels rejected by the depth test or the weight threshold. Total 5.4x for 40x S.
+- Keys and sort are linear in S (41x and 51x for 40x S). No log N term. PASS.
+- Blend grows sublinearly (9x for 40x S). The blend loop skips surfels rejected by the depth test or the weight threshold. Total 9.4x for 40x S.
 
 Scaling with P (S = 100,000):
 
 | W x H | P | keys (s) | sort (s) | blend (s) | total (s) |
 |---|---|---|---|---|---|
-| 160x120 | 19200 | 0.000804 | 0.000369 | 0.012957 | 0.014130 |
-| 320x240 | 76800 | 0.000767 | 0.000433 | 0.020848 | 0.022048 |
-| 640x480 | 307200 | 0.000763 | 0.000473 | 0.056401 | 0.057638 |
+| 160x120 | 19200 | 0.000852 | 0.000380 | 0.014108 | 0.015340 |
+| 320x240 | 76800 | 0.000813 | 0.000455 | 0.016822 | 0.018090 |
+| 640x480 | 307200 | 0.000804 | 0.000490 | 0.046066 | 0.047361 |
 
-- Keys and sort independent of P. Blend rises with P (4.4x for 16x pixels, with a constant part). PASS for the pass model.
+- Keys and sort independent of P. Blend rises with P (3.3x for 16x pixels, with a constant part). PASS for the pass model.
 
 ## Cake test, 1080p (final)
 
@@ -102,7 +103,7 @@ Model: Poly Haven `strawberry_chocolate_cake` (CC0), 27,054 tris, 2k albedo. Sam
 | cake region RMSE / MAE | 0.0970 / 0.0416 | reference |
 | ground top region RMSE / MAE | 0.0046 / 0.0035 | reference |
 
-Changes that closed the gap from the first 640x480 cake test (PSNR 17.9 dB):
+Changes that closed the gap from the first 640x480 cake test (PSNR 17.9 dB; refreshed with current code at 640x480 it reaches 23.29 dB, see `cakerun/vtf_640.log`):
 
 1. **Display transform matched to Blender Standard.** The old output applied Reinhard tone mapping; now the view stage clips linear light and applies the sRGB curve, the same transfer Blender's Standard view uses.
 2. **No surface mixing at silhouettes.** Each pixel takes its depth reference, normal and tolerance from the first (nearest) surfel it receives. Nearby surfels within the depth tolerance are averaged; the tolerance is loose for similar normals (dot > 0.85) and tight for different normals, so separate surfaces keep only the nearer one. Back-facing surfels are culled. This removed the ghosted cake base and the translucent rim.
@@ -115,12 +116,12 @@ Remaining differences: the contact shadow under the cake is softer, the rim has 
 ## Test 3 (not proven): memory and bandwidth claims
 
 - Field is 48 bytes per surfel (7.2 MB for S = 150,000, 19.2 MB for S = 400,000). A BVH over the same room is far smaller. The bytes-per-surfel floor was not reduced. Compression was not tried.
-- No hardware counters were available on this machine, so memory stalls were not measured. At S = 400,000 the 320x240 view took 0.0663 s and touched 20,428,800 bytes of keys and surfels (`scale.log`, bytes_touched), an effective rate of about 308 MB/s, well below sequential bandwidth. The view stage is still dominated by blend arithmetic and scatter. "Bandwidth-bound" is UNPROVEN.
+- No hardware counters were available on this machine, so memory stalls were not measured. At S = 400,000 the 320x240 view took 0.0948 s and touched 20,428,800 bytes of keys and surfels (`scale.log`, bytes_touched), an effective rate of about 216 MB/s, well below sequential bandwidth. The view stage is still dominated by blend arithmetic and scatter. "Bandwidth-bound" is UNPROVEN.
 
 ## Verdict on the theory, point by point
 
-- **Supported by code and measurement:** the factorization (one bake, camera-independent field, two cameras rendered from the same field), the scan–sort–blend cost model measured on `vtf.cpp` (linear in S for keys and sort, independent of P, no log N; blend scales with P), the convergence law for a normalized Gaussian splat kernel on one smooth analytic field (tested without the depth test), and the view-stage speed win over a CPU path tracer at matched error on a diffuse scene with an occluder: 200x on the main camera away from the emitter edge, 237x on the second camera's full image.
-- **Not proven:** bandwidth-bound view stage, memory reduction per surface sample, pure scan–sort–blend behavior in the donut and mirror/glass prototypes (both cast primary BVH rays per sample; the mirror/glass one also casts exact specular rays), rough glossy/specular transport (baked field is diffuse only), dynamic scenes (would re-bake), hard silhouette accuracy (box edge error limits main-view full RMSE to 0.065; emitter edges need analytic rasterization), and the Theorem 4 bound near hard shadow edges (the regularity assumption fails there).
+- **Supported by code and measurement:** the factorization (one bake, camera-independent field, two cameras rendered from the same field), the scan–sort–blend cost model measured on `vtf.cpp` (linear in S for keys and sort, independent of P, no log N; blend scales with P), the convergence law for a normalized Gaussian splat kernel on one smooth analytic field (tested without the depth test), and the view-stage speed win over a CPU path tracer at matched error on a diffuse scene with an occluder: about 37x on the main camera away from the emitter edge (current code), about 25x on its full image, and about 60x on the second camera's full image (estimated from the main-camera PT convergence table).
+- **Not proven:** bandwidth-bound view stage, memory reduction per surface sample, pure scan–sort–blend behavior in the donut and mirror/glass prototypes (both cast primary BVH rays per sample; the mirror/glass one also casts exact specular rays), rough glossy/specular transport (baked field is diffuse only), dynamic scenes (would re-bake), hard silhouette accuracy (box edge error limits main-view full RMSE to 0.077; emitter edges need analytic rasterization), and the Theorem 4 bound near hard shadow edges (the regularity assumption fails there).
 - **Lesson for a next theory:** the factorization and the batched view stage work and are fast; the real costs moved to the offline bake (tens of seconds per scene) and to the field size (48 B per surfel). The memory wall is still there, now in field storage and bake cost, not in ray traversal. Any next theory should attack surfel compression and bake amortization (or a cheaper way to build the field), and handle non-diffuse BRDFs.
 
 ## What would strengthen it next
@@ -134,9 +135,10 @@ Remaining differences: the contact shadow under the cake is softer, the rim has 
 
 - `vtf.cpp`, `errorlaw.log`, `scale.log`, `scalep.log`, `cornell_final.log`, `full_run.log` (128 spp run), `cornell_sheet.png`, `cornell_vtf.png`, `cornell_ref.png`, `cornell_vtf2.png`, `cornell_ref2.png`.
 - `vtf_ext.cpp`, `extrun.log`, `extrun/compare_all.png`, `extrun/light_states.png`, `extrun/hero_*.png`, `extrun/crop_cube*.png` (mirror/glass extension).
-- 720p donut set: `donut-video/` (videos, contact sheet, per-frame metrics, sources, zip).
+- Early 720p donut set: `donut-video/` (videos, contact sheet, per-frame metrics, sources, zip). This used the older renderer before the smoothness and speed passes; it is kept for history and is superseded by the 1080p set.
 - 1080p donut set: `donut-video-1080p/` (videos, contact sheet, crops, metrics, sources, zip).
-- Cake test (1080p): `cake_scene.py`, `cakerun/cake.obj`, `cakerun/cake_diff.ppm`, `cakerun/vtf_1080.png`, `cakerun/blender_1080.png`, `cakerun/compare_1080.png`, `cakerun/vtf_1080.log`, plus the earlier 640x480 files `cakerun/vtf_final.png`, `cakerun/blender_final.png`, `cakerun/compare.png` and the 10-angle renders `cakerun/angles/angle_01.png` to `angle_10.png`.
+- Cake test (1080p): `cake_scene.py`, `cakerun/cake.obj`, `cakerun/cake_diff.ppm`, `cakerun/vtf_1080.png`, `cakerun/blender_1080.png`, `cakerun/compare_1080.png`, `cakerun/vtf_1080.log`.
+- Textured cake, 640x480 test (current code): `cakerun/vtf_final.png`, `cakerun/blender_final.png`, `cakerun/compare.png`, `cakerun/vtf_640.log`, `cakerun/angles.log`, and the 10-angle renders `cakerun/angles/angle_01.png` to `angle_10.png`, `cakerun/angles/sheet.png`.
 - Render PPMs (other than the committed texture `cakerun/cake_diff.ppm`), `.bin` fields and compiled binaries are generated by the commands in `README.md` and are not committed. PNG images and logs listed above are committed.
 
 ## Extension: mirror, glass and a linear light basis (`vtf_ext.cpp`)
@@ -165,7 +167,7 @@ Artifacts: `extrun/compare_all.png` (VTF left, PT right), `extrun/light_states.p
 
 ## Donut turntable, 1080p, 120 frames (honest comparison)
 
-Same scene as the 720p donut run: glazed donut on a plate over a table, three 0.8 m area lights, camera orbiting 360 degrees over 120 frames at 24 fps with animated light colour and strength. Output 1920x1080. Both renderers were configured to be as good as practical on this 2-vCPU machine, without tuning one to look like the other.
+Scene: glazed donut on a plate over a table, three 0.8 m area lights, camera orbiting 360 degrees over 120 frames at 24 fps with animated light colour and strength. Output 1920x1080. Both renderers were configured to be as good as practical on this 2-vCPU machine, without tuning one to look like the other.
 
 - Blender 4.2.9 Cycles, CPU, 2 threads: 32 samples max, adaptive sampling (threshold 0.02, min 16 samples), OpenImageDenoise, up to 12 bounces (4 diffuse, 4 glossy, 4 transmission). 45.6 to 54.3 s per frame, 5718.8 s for 120 frames (47.66 s average).
 - VTF: one bake of 2,000,000 surfels with 48 direct and 24 indirect samples per surfel, up to two indirect diffuse bounces (path depth 3) per indirect sample (216.21 s). View: gather renderer with an adaptive kernel width, 1.4 x surfel radius on small parts, 1.8 on the plate, 2.0 on the table; 8x8 jittered supersampling on edge pixels; 2 threads. The view stage casts one primary visibility ray per sample through a BVH and reads surfels from a uniform grid, so this renderer is a hybrid, not the pure scan–sort–blend stage of `vtf.cpp`. 10.7 s per frame, about 1284 s for 120 frames. Total with bake about 1500 s, about 3.8x less than Blender on the same frames.
