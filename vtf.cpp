@@ -365,24 +365,67 @@ static Field bakeCornell(const Scene& sc, int S, int spp, uint32_t seed) {
   f.eTris.clear();
   for (int ti : sc.lightTris) f.eTris.push_back(sc.tris[ti]);
   f.Le = sc.Le;
-  // surfels sample reflecting surfaces only; emitters are kept as analytic polygons
-  for (int i = 0; i < S; i++) {
-    float a = rng.f() * sc.totalArea;
-    int lo = 0, hi = (int)sc.cum.size() - 1;
-    while (lo < hi) { int mid = (lo + hi) / 2; if (sc.cum[mid] < a) lo = mid + 1; else hi = mid; }
-    int triId = sc.sampleTris[lo];
-    const Tri& t = sc.tris[triId];
-    float u = rng.f(), v = rng.f();
-    if (u + v > 1) { u = 1 - u; v = 1 - v; }
-    V3 p = t.a + (t.b - t.a) * u + (t.c - t.a) * v;
-    V3 pn = t.n;
-    if (triId < (int)sc.triGround.size() && sc.triGround[triId]) {
-      // stratified ground sampling (Halton) for even coverage and less splat noise
-      float hu = radicalInverse(groundK, 2), hv = radicalInverse(groundK, 3); groundK++;
-      p = V3(-3.0f + 6.0f * hu, -3.0f + 6.0f * hv, 0.0f);
-      pn = V3(0, 0, 1);
+  bool hasGround = false;
+  for (char g : sc.triGround) if (g) { hasGround = true; break; }
+  vector<V3> pos(S), nor(S); vector<int> owner(S);
+  vector<array<float,4>> hsStore(S);
+  if (hasGround) {
+    int groundK = 0;
+    for (int i = 0; i < S; i++) {
+      float a = rng.f() * sc.totalArea;
+      int lo = 0, hi = (int)sc.cum.size() - 1;
+      while (lo < hi) { int mid = (lo + hi) / 2; if (sc.cum[mid] < a) lo = mid + 1; else hi = mid; }
+      int triId = sc.sampleTris[lo];
+      const Tri& t = sc.tris[triId];
+      float u = rng.f(), v = rng.f();
+      if (u + v > 1) { u = 1 - u; v = 1 - v; }
+      V3 p = t.a + (t.b - t.a) * u + (t.c - t.a) * v;
+      V3 pn = t.n;
+      if (triId < (int)sc.triGround.size() && sc.triGround[triId]) {
+        float hu = radicalInverse(groundK, 2), hv = radicalInverse(groundK, 3); groundK++;
+        p = V3(-3.0f + 6.0f * hu, -3.0f + 6.0f * hv, 0.0f);
+        pn = V3(0, 0, 1);
+      }
+      pos[i] = p; nor[i] = pn; owner[i] = triId;
+      hsStore[i] = {rng.f(), rng.f(), rng.f(), rng.f()};
     }
-    float hs[4] = {rng.f(), rng.f(), rng.f(), rng.f()};
+  } else {
+    vector<int> triCount(sc.tris.size(), 0);
+    {
+      vector<pair<double,int>> rem;
+      int used = 0;
+      for (int ti : sc.sampleTris) {
+        double a = (double)sc.tris[ti].area * sc.triSampleWeight[ti];
+        double exact = S * a / sc.totalArea;
+        int n = (int)floor(exact);
+        triCount[ti] = n; used += n;
+        rem.push_back({exact - n, ti});
+      }
+      sort(rem.begin(), rem.end(), [](const pair<double,int>& x, const pair<double,int>& y) { return x.first > y.first; });
+      for (size_t k = 0; used < S && k < rem.size(); k++) { triCount[rem[k].second]++; used++; }
+      for (size_t k = 0; used < S; k = (k + 1) % rem.size()) { triCount[rem[k].second]++; used++; }
+    }
+    int i = 0;
+    auto frac0 = [](float x) { return x - floorf(x); };
+    for (int ti : sc.sampleTris) {
+      int n = triCount[ti];
+      const Tri& t = sc.tris[ti];
+      float ru = rng.f(), rv = rng.f();
+      for (int k = 0; k < n; k++, i++) {
+        float u = frac0(radicalInverse(k + 1, 2) + ru), v = frac0(radicalInverse(k + 1, 3) + rv);
+        if (u + v > 1) { u = 1 - u; v = 1 - v; }
+        pos[i] = t.a + (t.b - t.a) * u + (t.c - t.a) * v;
+        nor[i] = t.n; owner[i] = ti;
+      }
+    }
+  }
+  for (int i = 0; i < S; i++) {
+    const int triId = owner[i];
+    const V3 p = pos[i];
+    const V3 pn = nor[i];
+    float hs[4];
+    if (hasGround) { for (int h = 0; h < 4; h++) hs[h] = hsStore[i][h]; }
+    else { hs[0] = rng.f(); hs[1] = rng.f(); hs[2] = rng.f(); hs[3] = rng.f(); }
     auto frac = [](float x) { return x - floorf(x); };
     V3 acc(0, 0, 0);
     for (int k = 0; k < spp; k++) {
@@ -433,7 +476,7 @@ static Field bakeCornell(const Scene& sc, int S, int spp, uint32_t seed) {
     q.px = p.x; q.py = p.y; q.pz = p.z;
     q.nx = pn.x; q.ny = pn.y; q.nz = pn.z;
     q.r = sc.triSurfelR[triId] > 0 ? sc.triSurfelR[triId] : f.nominalR; q.pad = (triId < (int)sc.triGround.size() && sc.triGround[triId]) ? 1.0f : 0.0f;
-    q.lr = L.x; q.lg = L.y; q.lb = L.z; q.pad2 = 0.0f;
+    q.lr = L.x; q.lg = L.y; q.lb = L.z; q.pad2 = (float)triId;
     f.maxR = max(f.maxR, q.r);
   }
   // variance reduction: average each surfel with same-kind neighbours within 2.2*r, per radius group
@@ -467,6 +510,7 @@ static Field bakeCornell(const Scene& sc, int S, int spp, uint32_t seed) {
               float ex = f.s[j].px - q.px, ey = f.s[j].py - q.py, ez = f.s[j].pz - q.pz;
               float d2 = ex * ex + ey * ey + ez * ez;
               if (d2 > rad2) continue;
+              if (radii.size() == 1 && f.s[j].nx * q.nx + f.s[j].ny * q.ny + f.s[j].nz * q.nz < 0.95f) continue;
               rr += f.s[j].lr; gg += f.s[j].lg; bb += f.s[j].lb; cnt++;
             }
           }
@@ -515,7 +559,7 @@ static void radixSort(vector<uint32_t>& keys, vector<uint32_t>& idx, vector<uint
 
 static const int TILE = 16;
 
-static void renderVTF(const Field& f, const Cam& cam, int W, int H, vector<float>& out, Timings& tm, float sigmaScale = 0.75f, int blendMode = 2, vector<float>* outCov = nullptr) {
+static void renderVTF(const Field& f, const Cam& cam, int W, int H, vector<float>& out, Timings& tm, float sigmaScale = 0.75f, int blendMode = 2, vector<float>* outCov = nullptr, bool tight = false) {
   const int S = (int)f.s.size();
   const int TX = (W + TILE - 1) / TILE, TY = (H + TILE - 1) / TILE;
   struct Screen { float sx, sy, pr; };
@@ -580,9 +624,9 @@ static void renderVTF(const Field& f, const Cam& cam, int W, int H, vector<float
     int i = (int)idx[k];
     const Surfel& q = f.s[i];
     const Screen& sc = scr[i];
-    float sigma = max(sc.pr * sigmaScale, blendMode == 2 ? 0.65f : 0.9f);
+    float sigma = max(sc.pr * sigmaScale, blendMode == 2 ? (tight ? 0.45f : 0.65f) : 0.9f);
     float inv2s2 = 1.0f / (2.0f * sigma * sigma);
-    float reach = 4.0f * sigma;
+    float reach = (tight ? 2.8f : 4.0f) * sigma;
     int x0 = max(0, (int)floorf(sc.sx - reach)), x1 = min(W - 1, (int)ceilf(sc.sx + reach));
     int y0 = max(0, (int)floorf(sc.sy - reach)), y1 = min(H - 1, (int)ceilf(sc.sy + reach));
     for (int y = y0; y <= y1; y++) {
@@ -591,7 +635,7 @@ static void renderVTF(const Field& f, const Cam& cam, int W, int H, vector<float
         float dx = (x + 0.5f) - sc.sx;
         float d2 = dx * dx + dy * dy;
         float w = expf(-d2 * inv2s2);
-        if (w < (blendMode == 2 ? (q.r < 0.002f ? 0.02f : 0.0005f) : 0.004f)) continue;
+        if (w < (tight ? 0.02f : (blendMode == 2 ? (q.r < 0.002f ? 0.02f : 0.0005f) : 0.004f))) continue;
         int p = y * W + x;
         if (blendMode == 1) {
           rgb[3 * p] += w * q.lr; rgb[3 * p + 1] += w * q.lg; rgb[3 * p + 2] += w * q.lb;
@@ -600,8 +644,8 @@ static void renderVTF(const Field& f, const Cam& cam, int W, int H, vector<float
           float z = depth[i];
           if (!pset[p]) {
             pset[p] = 1; zref[p] = z;
-            ztolSame[p] = 8.0f * q.r + 0.003f * z + 0.0002f;   // same surface: average neighbours
-            ztolDiff[p] = 1.0f * q.r + 0.0008f * z + 0.0002f;   // different surface: keep the nearest
+            ztolSame[p] = (tight ? 2.5f : 8.0f) * q.r + (tight ? 0.002f : 0.003f) * z + 0.0002f;   // same surface: average neighbours
+            ztolDiff[p] = (tight ? 0.35f : 1.0f) * q.r + (tight ? 0.0005f : 0.0008f) * z + 0.0002f;   // different surface: keep the nearest
             nrefx[p] = q.nx; nrefy[p] = q.ny; nrefz[p] = q.nz;
           } else {
             float nd = nrefx[p] * q.nx + nrefy[p] * q.ny + nrefz[p] * q.nz;
@@ -685,6 +729,101 @@ static void renderVTF(const Field& f, const Cam& cam, int W, int H, vector<float
   out.swap(rgb);
   tm.tBlend = chrono::duration<double>(chrono::steady_clock::now() - t2).count();
   tm.total = chrono::duration<double>(chrono::steady_clock::now() - t0).count();
+}
+
+static void renderVTFAnti(const Field& f, const Cam& cam, int W, int H, vector<float>& out, Timings& tm, int SS = 4) {
+  if (SS <= 1) { renderVTF(f, cam, W, H, out, tm, 0.6f, 2, nullptr, true); return; }
+  auto t0 = chrono::steady_clock::now();
+  Cam hc = cam;
+  if (hc.ortho) hc.scale *= SS; else hc.f *= SS;
+  vector<float> hi; Timings th;
+  renderVTF(f, hc, W * SS, H * SS, hi, th, 0.6f, 2, nullptr, true);
+  out.assign(3 * W * H, 0.0f);
+  float inv = 1.0f / (float)(SS * SS);
+  for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
+    float a[3] = {0, 0, 0};
+    for (int dy = 0; dy < SS; dy++) for (int dx = 0; dx < SS; dx++) {
+      int p = (y * SS + dy) * (W * SS) + (x * SS + dx);
+      a[0] += hi[3 * p]; a[1] += hi[3 * p + 1]; a[2] += hi[3 * p + 2];
+    }
+    int p = y * W + x;
+    out[3 * p] = a[0] * inv; out[3 * p + 1] = a[1] * inv; out[3 * p + 2] = a[2] * inv;
+  }
+  tm = th;
+  tm.total = chrono::duration<double>(chrono::steady_clock::now() - t0).count();
+  tm.tBlend = max(0.0, tm.total - tm.tKeys - tm.tSort);
+}
+
+// Cornell validation view: exact primary visibility (BVH ray) chooses the surface,
+// then the baked surfels on that triangle are blended by a compact Gaussian gather.
+static void renderCornellGather(const Scene& sc, const Field& f, const Cam& cam, int W, int H, vector<float>& out, Timings& tm, int SS = 4) {
+  auto t0 = chrono::steady_clock::now();
+  const int S = (int)f.s.size();
+  const int NT = (int)sc.tris.size();
+  float r = f.nominalR;
+  float cell = max(2.2f * r, 1e-5f);
+  auto key = [&](int tri, int x, int y, int z) -> uint64_t {
+    return ((((uint64_t)tri * 4096ull + (uint64_t)(x + 1024)) * 2048ull + (uint64_t)(y + 1024)) * 2048ull + (uint64_t)(z + 1024));
+  };
+  unordered_map<uint64_t, vector<int>> grid;
+  grid.reserve(S * 2);
+  vector<int> triOf(S, -1);
+  for (int i = 0; i < S; i++) {
+    int ti = (int)(f.s[i].pad2 + 0.5f);
+    if (ti < 0 || ti >= NT) ti = 0;
+    triOf[i] = ti;
+    const Surfel& q = f.s[i];
+    grid[key(ti, (int)floorf(q.px / cell), (int)floorf(q.py / cell), (int)floorf(q.pz / cell))].push_back(i);
+  }
+  vector<float> rgb(W * H * SS * SS * 3, 0.0f);
+  float sig = 1.2f * r, inv2s2 = 1.0f / (2.0f * sig * sig);
+  float rcut = 2.8f * sig, rcut2 = rcut * rcut;
+  for (int y = 0; y < H * SS; y++) for (int x = 0; x < W * SS; x++) {
+    float px = (x + 0.5f) / SS, py = (y + 0.5f) / SS;
+    float cx = (px - W * 0.5f) / cam.f, cy = -(py - H * 0.5f) / cam.f;
+    V3 dir = nrm(cam.fwd + cam.right * cx + cam.up * cy);
+    Ray ray{cam.pos, dir};
+    float t; int ti;
+    V3 L(0, 0, 0);
+    if (sc.bvh.intersect(ray, 1e30f, t, ti)) {
+      if (sc.isLight[ti]) L = sc.Le;
+      else {
+        V3 p = ray.o + ray.d * t;
+        int ix = (int)floorf(p.x / cell), iy = (int)floorf(p.y / cell), iz = (int)floorf(p.z / cell);
+        float wsum = 0, rr = 0, gg = 0, bb = 0;
+        for (int dx = -1; dx <= 1; dx++) for (int dy = -1; dy <= 1; dy++) for (int dz = -1; dz <= 1; dz++) {
+          auto got = grid.find(key(ti, ix + dx, iy + dy, iz + dz));
+          if (got == grid.end()) continue;
+          for (int j : got->second) {
+            const Surfel& q = f.s[j];
+            if (triOf[j] != ti) continue;
+            float ex = q.px - p.x, ey = q.py - p.y, ez = q.pz - p.z;
+            float d2 = ex * ex + ey * ey + ez * ez;
+            if (d2 > rcut2) continue;
+            float w = expf(-d2 * inv2s2);
+            wsum += w; rr += w * q.lr; gg += w * q.lg; bb += w * q.lb;
+          }
+        }
+        if (wsum > 1e-8f) L = V3(rr / wsum, gg / wsum, bb / wsum);
+      }
+    }
+    int p = (y * W * SS + x) * 3;
+    rgb[p] = L.x; rgb[p + 1] = L.y; rgb[p + 2] = L.z;
+  }
+  out.assign(3 * W * H, 0.0f);
+  float inv = 1.0f / (float)(SS * SS);
+  for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
+    float a[3] = {0, 0, 0};
+    for (int sy = 0; sy < SS; sy++) for (int sx = 0; sx < SS; sx++) {
+      int p = ((y * SS + sy) * W * SS + (x * SS + sx)) * 3;
+      a[0] += rgb[p]; a[1] += rgb[p + 1]; a[2] += rgb[p + 2];
+    }
+    int p = (y * W + x) * 3;
+    out[p] = a[0] * inv; out[p + 1] = a[1] * inv; out[p + 2] = a[2] * inv;
+  }
+  tm = Timings{};
+  tm.total = chrono::duration<double>(chrono::steady_clock::now() - t0).count();
+  tm.tBlend = tm.total;
 }
 
 static void savePPM(const string& path, const vector<float>& img, int W, int H) {
@@ -834,7 +973,7 @@ static int modeCornell(int S, int sppBake, int W, int H) {
   Cam cam;
   makeCam(V3(0.5f, 0.5f, 1.6f), V3(0.5f, 0.5f, 0.0f), V3(0, 1, 0), 55.0f, H, cam);
   vector<float> vimg; Timings tm;
-  renderVTF(f, cam, W, H, vimg, tm);
+  renderCornellGather(sc, f, cam, W, H, vimg, tm, 4);
   savePPM("cornell_vtf.ppm", vimg, W, H);
   fprintf(stderr, "bake=%.3fs view(keys=%.4f sort=%.4f blend=%.4f total=%.4f) S=%d\n",
           chrono::duration<double>(t1 - t0).count(), tm.tKeys, tm.tSort, tm.tBlend, tm.total, S);
@@ -888,9 +1027,9 @@ static int modeCornell(int S, int sppBake, int W, int H) {
     Cam cam2;
     makeCam(V3(0.18f, 0.62f, 1.32f), V3(0.48f, 0.42f, 0.15f), V3(0, 1, 0), 55.0f, H, cam2);
     vector<float> v2; Timings t2v;
-    renderVTF(f, cam2, W, H, v2, t2v);
+    renderCornellGather(sc, f, cam2, W, H, v2, t2v, 4);
     double best = 1e9;
-    for (int it = 0; it < 5; it++) { vector<float> tmp; Timings tt; renderVTF(f, cam2, W, H, tmp, tt); best = min(best, tt.total); }
+    for (int it = 0; it < 3; it++) { vector<float> tmp; Timings tt; renderCornellGather(sc, f, cam2, W, H, tmp, tt, 4); best = min(best, tt.total); }
     savePPM("cornell_vtf2.ppm", v2, W, H);
     auto a2 = chrono::steady_clock::now();
     vector<float> ref2; renderPT(sc, cam2, W, H, 1024, ref2, 778);

@@ -138,7 +138,7 @@ By Theorem 4, S = O(|M|Λ²/ε²). This is a bandwidth model, not a proved lower
 
 **Kept honestly:** offline bake cost (one-time or per lighting state); the requirement that geometry and materials stay static between views; extra error at sharp edges, hard shadows and mirror-like chains unless a reflective-path budget is added; dynamic rigid objects would need block transforms (not implemented), deforming ones need re-bake.
 
-**Where the prototypes depart from the pure view stage:** `vtf.cpp` (Cornell, cake) uses the flat scan–sort–blend splat view. The donut renderer (`donut-video-1080p/vtf_donut_1080.cpp`) and the mirror/glass prototype (`vtf_ext.cpp`) first cast a primary visibility ray per sample through a BVH to find the visible surface, then read surfels from a uniform grid. `vtf_ext.cpp` also casts exact mirror/glass rays at view time. Those two are hybrid renderers: fast in practice, but they still contain per-pixel tree traversals and do not test Theorem 3's access pattern. The pure scan–sort–blend prototype is `vtf.cpp`.
+**Where the prototypes depart from the pure view stage:** the cake test in `vtf.cpp` uses the flat scan–sort–blend splat view. The Cornell validation view in `vtf.cpp` casts one primary visibility ray per 4x4 subpixel through the scene BVH and gathers baked surfels on the hit triangle. The donut renderer (`donut-video-1080p/vtf_donut_1080.cpp`) and the mirror/glass prototype (`vtf_ext.cpp`) also first cast a primary visibility ray per sample through a BVH to find the visible surface, then read surfels from a uniform grid; `vtf_ext.cpp` additionally casts exact mirror/glass rays at view time. Those views are hybrid renderers: fast in practice, but they contain per-pixel tree traversals and do not test Theorem 3's access pattern. The pure scan–sort–blend view is measured in the error-law and scaling tests and used for the cake view.
 
 **Open problems, stated plainly:**
 1. The general 3-dimensional batched ray-shooting problem in the I/O model is listed as open in the external-memory survey (Vitter). Our pure render stage avoids general ray shooting; the bake stage pays for it offline.
@@ -175,30 +175,30 @@ A renderer built to this paper does not become infinitely fast. Its view stage i
 
 ## 10. Prototype validation I (C++17, 2 vCPU, diffuse Cornell room)
 
-Working code: `vtf.cpp` (current code, `cornell_final.log`). One camera-independent bake, two cameras, diffuse Cornell room with an occluding box, 200x150 px. Field: 150,000 surfels, 48 bytes each (7.2 MB). Bake: 60.3 s at 256 samples per surfel, path depth 3. Emitter polygons rasterized analytically in the view stage. Left: VTF. Right: 1024-spp path tracer. Top: main camera. Bottom: second camera, same field.
+Working code: `vtf.cpp` (current code, `cornell_final.log`). One camera-independent bake, two cameras, diffuse Cornell room with an occluding box, 200x150 px. Field: 150,000 surfels, 48 bytes each (7.2 MB). Bake: 55.7 s at 256 samples per surfel, path depth 3. The view is a hybrid: exact primary visibility from one BVH ray per 4x4 subpixel, then a Gaussian gather of baked surfels on the hit triangle (no scan–sort–blend passes). Left: VTF. Right: 1024-spp path tracer. Top: main camera. Bottom: second camera, same field.
 
 ![VTF vs path tracer, two cameras](cornell_sheet.png)
 
 | view | VTF view time | full-image RMSE vs 1024-spp PT | RMSE away from emitter edge |
 |---|---|---|---|
-| main camera | 29.1 ms | 0.0758 | 0.0258 |
-| second camera | 24.5 ms | 0.0381 | 0.0267 |
+| main camera | 215.8 ms | 0.0349 | 0.0213 |
+| second camera | 217.3 ms | 0.0246 | 0.0218 |
 
-CPU path tracer, same machine and scene (current code): 128 spp takes 5.54 s and reaches full RMSE 0.0257 (away from edge 0.0170); 64 spp takes 2.81 s and reaches away 0.0236; 32 spp takes 1.43 s and reaches away 0.0326; 16 spp takes 0.72 s and reaches full 0.0687 (away 0.0461). With the current kernel a 29.1 ms VTF view reaches away-from-edge RMSE 0.0258, between 32 and 64 spp (**about 83x faster per view**), and full RMSE 0.0758, between 8 and 16 spp (about 21x). The second-camera full image reaches 0.0381 at 24.5 ms, close to 64-spp full error 0.0367 at 2.81 s on the main camera (about 107x if that time is used as a proxy). The VTF mean is close to the path tracer (0.395 vs 0.387 on non-light pixels). Bake break-even against 128-spp PT is about 11 views; a 64-spp bake would take about 15 s if time scaled with samples (estimate, not run in this log) and would break even in about 3 views.
+CPU path tracer, same machine and scene (current code): 128 spp takes 5.432 s and reaches full RMSE 0.0257 (away from edge 0.0170); 64 spp takes 2.748 s and reaches full 0.0367 (away 0.0236); 32 spp takes 1.406 s and reaches away 0.0326; 16 spp takes 0.714 s and reaches full 0.0687 (away 0.0461). The hybrid 215.8 ms VTF view reaches away-from-edge RMSE 0.0213, between 64 and 128 spp (**about 17x faster per view**), and full RMSE 0.0349, between 64 and 128 spp (about 14x). The second-camera full image reaches 0.0246 at 217.3 ms, between 128 and 256 spp on the main camera (about 29x if that time is used as a proxy). The VTF mean is close to the path tracer (0.3916 vs 0.3871 on non-light pixels). Bake break-even against 128-spp PT is about 11 views; a 64-spp bake would take about 13.9 s if time scaled with samples (estimate, not run in this log) and would break even in about 6 views.
 
 **What the tests confirmed (code and logs):**
 
 - **Theorem 1 (factorization):** one field, two cameras, no light-transport work in the view loop.
-- **Theorem 3 (cost model), on this implementation:** keys and sort are linear in S (41x and 44x for 40x S), independent of P; blend rises with P; no log N term measured. (S = 10,000 to 400,000, best of 5.)
+- **Theorem 3 (cost model), on this implementation:** keys and sort are linear in S (41x and 51x for 40x S), independent of P; blend rises with P; no log N term measured. (S = 10,000 to 400,000, best of 5.)
 - **Theorem 4 (convergence), on a smooth analytic field:** with Lambda = 0.3695, max error stays under Lambda * r at every density tested; max error falls from 0.00661 at r = 5.657 px to 0.00074 at r = 0.354 px. This test uses the normalized Gaussian splat path without the depth test (`blendMode 1`, sigma floor 0.9 px); it passes. The original alpha-blend kernel fails this test (error floor about 0.05) and was replaced. This tests the splat kernel on one smooth field, not the general bound near hard shadows.
-- **Speed crossover:** about 83x per-view speedup at matched error away from the emitter edge (main camera), about 21x on its full image, and about 107x at matched full-image error on the second camera (no emitter edge in frame; PT time proxied from the main-camera convergence table), against a CPU path tracer on this diffuse scene with an occluder. These are the current-code numbers.
+- **Speed crossover:** about 17x per-view speedup at matched error away from the emitter edge (main camera), about 14x on its full image, and about 29x at matched full-image error on the second camera (no emitter edge in frame; PT time proxied from the main-camera convergence table), against a CPU path tracer on this diffuse scene with an occluder, with a hybrid exact-visibility plus surfel-gather view. These are the current-code numbers.
 
 **What was not confirmed:**
 
-- **Consequence 8 (bandwidth floor):** not measured. No hardware counters on this machine; at S = 400,000 the 320x240 view took 0.0948 s and touched 20,428,800 key/surf bytes, about 216 MB/s effective, well below sequential bandwidth. This implementation is still bound by blend arithmetic and scatter, not sequential bandwidth. (Scaling run before the kernel width change.)
-- **Caveats on scope:** this prototype is `vtf.cpp` (Cornell and cake). The donut and mirror/glass renderers are separate hybrid prototypes (primary BVH rays plus surfel lookup), not the pure scan–sort–blend stage.
+- **Consequence 8 (bandwidth floor):** not measured. No hardware counters on this machine; at S = 400,000 the 320x240 view took 0.0948 s and touched 20,428,800 key/surf bytes, about 216 MB/s effective, well below sequential bandwidth. This implementation is still bound by blend arithmetic and scatter, not sequential bandwidth.
+- **Caveats on scope:** this prototype is `vtf.cpp` (Cornell and cake). The Cornell view is a hybrid (exact visibility plus surfel gather); the cake view is the pure two-layer splat path. Donut and mirror/glass are hybrids (primary BVH rays plus surfel lookup). The pure scan–sort–blend stage is measured in the error-law and scaling tests and used for the cake view; the pure splat path was superseded for Cornell because hard edges and the box-top halo looked bad.
 - **Memory:** 48 bytes per surfel is more than a BVH for this room. Compression was not tried.
-- **Generality:** diffuse surfaces only. No glossy or mirror BRDF, no animation. Hard silhouettes still show a small bleed.
+- **Generality:** diffuse surfaces only. No glossy or mirror BRDF, no animation.
 
 ---
 
@@ -233,7 +233,7 @@ One field, ten camera angles around the cake, all 640x480, no re-bake:
 | Theorem 1, one bake serves all cameras | confirmed in code (Cornell two views, cake ten views, donut 120 frames) |
 | Theorem 3, scan–sort–blend view cost | keys/sort linear in S (41x and 51x for 40x S), independent of P; blend scales with P (3.3x for 16x P); no log N in measurement; measured on `vtf.cpp` only |
 | Theorem 4, deterministic error bound | passes on one smooth analytic field; steepens to 0.94 slope from 0.9-px kernel floor; fails near hard shadow edges in practice (not tested) |
-| Speed crossover vs CPU path tracer | current code: about 83x (away from emitter edge, main camera), about 21x (full image, main camera), about 107x (full image, second camera, PT time proxied) per view on diffuse Cornell scene |
+| Speed crossover vs CPU path tracer | current code (hybrid view): about 17x (away from emitter edge, main camera), about 14x (full image, main camera), about 29x (full image, second camera, PT time proxied) per view on diffuse Cornell scene |
 | Textured asset (640x480, 400k surfels, current code) | 45.1 s bake, 0.47 s per view (2x2 SS), PSNR 24.11 dB vs Blender Cycles, RMSE 0.0623; see REPORT.md and `cakerun/vtf_640.log` |
 | Textured cake, 1080p, 1.8M surfels | 233.0 s bake, 3.20 s per view, PSNR 28.20 dB vs Blender Cycles (see REPORT.md) |
 | Donut turntable, 1080p, 120 frames | 216 s bake, 10.7 s per frame, mean PSNR 34.27 dB vs Blender Cycles; hybrid view (primary rays), see REPORT.md |

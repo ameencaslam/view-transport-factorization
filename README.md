@@ -4,7 +4,7 @@ A theory and a working CPU prototype for rendering that moves light transport ou
 
 The idea: light transport does not depend on the camera. Bake the scene once into a flat **transport field** of surfels. Then render any camera angle by scanning, sorting and blending that field. In the pure view stage there is no secondary ray tracing, no tree traversal and no Monte Carlo noise.
 
-The pure scan–sort–blend view stage is in `vtf.cpp` (Cornell room, cake). The donut and mirror/glass prototypes are hybrids: they cast one primary visibility ray per sample through a BVH and read surfels by grid lookup, and the mirror/glass one also casts exact specular rays.
+The pure scan–sort–blend view stage is used by the cake test in `vtf.cpp`. The other validation views are hybrids: the Cornell room view casts one primary visibility ray per 4x4 subpixel and gathers baked surfels on the hit triangle; the donut and mirror/glass prototypes cast one primary visibility ray per sample through a BVH and read surfels by grid lookup, and the mirror/glass one also casts exact specular rays.
 
 Read the full paper: [THEORY.md](THEORY.md).
 
@@ -24,13 +24,13 @@ What is proven and what is not is listed in [THEORY.md](THEORY.md) section 7 and
 
 | test | result |
 |---|---|
-| Diffuse Cornell room, 150k surfels, 200x150 (current code) | bake 60.3 s; view 29.1 ms (main) and 24.5 ms (second camera); about 83x faster per view at matched error away from the emitter edge (main camera), about 21x on its full image, and about 107x on the second camera full image (estimated) vs a CPU path tracer |
+| Diffuse Cornell room, 150k surfels, 200x150 (current code) | bake 55.7 s; hybrid view 215.8 ms (main) and 217.3 ms (second camera); about 17x faster per view at matched error away from the emitter edge (main camera), about 14x on its full image, and about 29x on the second camera full image (estimated) vs a CPU path tracer |
 | Textured cake, 1.8M surfels, 1920x1080 | bake 233.0 s; view 3.20 s (2x2 supersampled); PSNR 28.20 dB vs Blender Cycles (192 spp) |
 | Convergence law | max error stays under Λ·r at every density on a smooth analytic field |
 | View scaling | keys and sort linear in surfel count S, independent of pixel count P; no log N term measured |
 | Donut turntable, 1080p, 120 frames | Blender 4.2.9 Cycles with adaptive sampling and denoiser: 5719 s total (47.7 s/frame); VTF: one 216 s bake + about 1284 s for all 120 frames (10.7 s/frame); mean PSNR 34.27 dB vs Blender (min 33.38, max 36.50) |
 
-What is not proven: the view stage is not shown to be bandwidth-bound; the field is larger than a BVH (48 bytes per surfel); the baked field holds diffuse radiance only (mirror and glass are exact view-time rays in `vtf_ext.cpp`, not baked); and the donut and mirror/glass renderers are hybrids with primary rays. See [THEORY.md](THEORY.md) section 7 and [REPORT.md](REPORT.md).
+What is not proven: the view stage is not shown to be bandwidth-bound; the field is larger than a BVH (48 bytes per surfel); the baked field holds diffuse radiance only (mirror and glass are exact view-time rays in `vtf_ext.cpp`, not baked); and the Cornell, donut and mirror/glass renderers are hybrids with primary rays. See [THEORY.md](THEORY.md) section 7 and [REPORT.md](REPORT.md).
 
 ## Build
 
@@ -112,7 +112,7 @@ Known limits: static geometry only, diffuse surfaces only, three fixed light pos
 `vtf_ext.cpp` adds mirror/glass transport and a light basis to the diffuse field. The method changed after the first prototype: low-resolution per-surfel directional maps made glass and mirror detail too soft to match the path tracer. The current version keeps the baked diffuse field and resolves specular paths with exact rays at view time.
 
 - **Baked diffuse field with a light basis.** Diffuse surfels (320,000, 32 samples each) store one RGB radiance value per light. Changing light color or intensity is three multipliers at view time; no re-bake.
-- **Exact mirror/glass against that field.** A pixel that sees a mirror or glass surface casts exact reflection or refraction rays through the scene geometry. A diffuse hit reads the nearest baked surfel basis for the current light state. Reflection, refraction, Fresnel splitting and total internal reflection use exact ray tests; recursive branching stops at a fixed budget of 8 path segments. Specular edges are true geometric edges at pixel resolution with 2x2 supersampling.
+- **Exact mirror/glass against that field.** A pixel that sees a mirror or glass surface casts exact reflection or refraction rays through the scene geometry. A diffuse hit reads a weighted blend of nearby baked surfel basis values on the same triangle for the current light state. Reflection, refraction, Fresnel splitting and total internal reflection use exact ray tests; recursive branching stops at a fixed budget of 8 path segments. Specular edges are true geometric edges at pixel resolution with 2x2 supersampling.
 - **Splat clipping and visibility.** Diffuse splats are clipped to their face at real outlines and sharp creases, and smooth shared edges stay open for blending. Each subpixel also casts one primary ray and accepts a splat only if it lies on the surface the camera actually sees (same normal and close depth), so a floor splat cannot spill across the bottom of a cube and block the cube face.
 
 Run it:
