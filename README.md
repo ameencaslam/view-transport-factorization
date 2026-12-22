@@ -2,7 +2,9 @@
 
 A theory and a working CPU prototype for rendering that moves light transport out of the view loop.
 
-The idea: light transport does not depend on the camera. Bake the scene once into a flat **transport field** of surfels. Then render any camera angle by scanning, sorting and blending that field. No ray tracing, no tree traversal, no Monte Carlo noise in the view stage.
+The idea: light transport does not depend on the camera. Bake the scene once into a flat **transport field** of surfels. Then render any camera angle by scanning, sorting and blending that field, with no secondary ray tracing, no tree traversal and no Monte Carlo noise in the view stage.
+
+The pure scan–sort–blend view stage is in `vtf.cpp` (Cornell room, cake). The donut and mirror/glass prototypes are hybrids: they cast one primary visibility ray per sample through a BVH and read surfels by grid lookup, and the mirror/glass one also casts exact specular rays.
 
 Read the full paper: [THEORY.md](THEORY.md).
 
@@ -11,10 +13,10 @@ Read the full paper: [THEORY.md](THEORY.md).
 This repository is a research prototype that tests one idea with concrete scenes and measurements. It is not a renderer product, a general renderer or a model viewer.
 
 - Each test scene is fixed in code: geometry, scale, materials, lights and camera are set per scene. The donut test always opens `donut_scene.obj` and `donut_diff.ppm`, and its scale, material and UV scale are hard-coded.
-- The loaders are minimal: OBJ and binary PPM for the donut test, its own scene format for the Cornell room and gallery. There is no glb, gltf, fbx or PNG/JPG loader, no scene file to point at another model, and no UI.
+- The loaders are minimal: OBJ and binary PPM for the donut test, its own scene format for the Cornell room and gallery. There is no glb, gltf, fbx or PNG/JPG loader, no scene file to point at another model, and no UI. The cake source model under `models/cake/` is a glTF file, and only Blender reads it in `cake_scene.py` to make `cake.obj` and the PPM texture.
 - Materials are diffuse. `vtf_ext.cpp` adds mirror and glass as exact view-time rays. There is no rough metal, no normal map, no depth of field, no motion blur and no changing geometry.
 - Converting another model means exporting it from Blender to OBJ plus a PPM texture, then writing a scene builder for it.
-- All numbers in this README are from measurements on a 2-vCPU machine. PSNR values compare against Blender renders of the same scene, not against ground truth.
+- All numbers in this README are from measurements on a 2-vCPU machine. Reference images are Blender renders or the repo's own path tracer of the same scene; they are not ground truth.
 
 What is proven and what is not is listed in [THEORY.md](THEORY.md) section 7 and [REPORT.md](REPORT.md).
 
@@ -22,13 +24,13 @@ What is proven and what is not is listed in [THEORY.md](THEORY.md) section 7 and
 
 | test | result |
 |---|---|
-| Diffuse Cornell room, 150k surfels, 200x150 | bake 36.7 s; view 21.5 ms (main) and 18.1 ms (second camera); 200x–237x faster per view than a CPU path tracer at matched error away from hard edges |
+| Diffuse Cornell room, 150k surfels, 200x150 | bake 36.7 s; view 21.5 ms (main) and 18.1 ms (second camera); 200x faster per view at matched error away from the emitter edge (main camera) and 237x at matched full-image error (second camera) vs a CPU path tracer |
 | Textured cake, 1.8M surfels, 1920x1080 | bake 220.3 s; view 1.55 s (2x2 supersampled); PSNR 28.5 dB vs Blender Cycles (192 spp) |
 | Convergence law | max error stays under Λ·r at every density on a smooth analytic field |
 | View scaling | keys and sort linear in surfel count S, independent of pixel count P; no log N term measured |
 | Donut turntable, 1080p, 120 frames | Blender 4.2.9 Cycles with adaptive sampling and denoiser: 5719 s total (47.7 s/frame); VTF: one 216 s bake + about 1284 s for all 120 frames (10.7 s/frame); mean PSNR 34.27 dB vs Blender (min 33.38, max 36.50) |
 
-What is not proven: the view stage is not yet shown to be bandwidth-bound, the field is larger than a BVH (48 bytes per surfel), and only diffuse surfaces are supported. See [THEORY.md](THEORY.md) section 7 and [REPORT.md](REPORT.md).
+What is not proven: the view stage is not shown to be bandwidth-bound; the field is larger than a BVH (48 bytes per surfel); the baked field holds diffuse radiance only (mirror and glass are exact view-time rays in `vtf_ext.cpp`, not baked); and the donut and mirror/glass renderers are hybrids with primary rays. See [THEORY.md](THEORY.md) section 7 and [REPORT.md](REPORT.md).
 
 ## Build
 
@@ -47,8 +49,10 @@ Run from the repository root.
 ./vtf errorlaw
 
 # view-stage scaling with surfel count and pixel count
-./vtf scale field_100000.bin
-./vtf scalep field_100000.bin
+# (bake writes a field file; scale renders it and prints the pass timings)
+./vtf bake field_100000.bin 100000 64
+./vtf scale field_100000.bin 100000 320 240
+./vtf scale field_100000.bin 100000 640 480
 
 # diffuse Cornell room with an occluding box
 ./vtf cornell 150000 256 200 150
@@ -101,7 +105,7 @@ Files in `donut-video-1080p/`:
 - `metrics_1080p.json`, `per_frame_metrics_1080p.csv`: settings, times and per-frame PSNR.
 - `blender_donut_1080.py`, `vtf_donut_1080.cpp`: the exact source used for both renders.
 
-Known limits: static geometry only, diffuse surfaces only, three fixed light positions (brightness and colour may change), one indirect diffuse bounce in the bake, no depth of field, no motion blur, no environment light. These match the 720p run in `donut-video/`.
+Known limits: static geometry only, diffuse surfaces only, three fixed light positions (brightness and colour may change), up to two indirect diffuse bounces in the bake (path depth 3), no depth of field, no motion blur, no environment light. These match the 720p run in `donut-video/`. The view stage casts one primary visibility ray per sample and reads surfels by grid lookup, so this renderer is a hybrid, not the pure scan–sort–blend stage.
 
 ## Extension: mirrors, glass and animated lights
 
@@ -132,18 +136,19 @@ Measured on 2 vCPU:
 
 Bake 167.1 s. View at 160x90 with 2x2 supersampling: about 0.26 to 0.27 s; at 480x270: about 1.8 s. The field is unchanged between light states. `extrun/compare_all.png` shows VTF left and path tracer right; `extrun/light_states.png` shows all/warm/red/blue from the same bake.
 
-Known limits: diffuse radiance is stored per surfel and interpolated by nearest surfel, so diffuse shading is smoother than the 256-spp reference and costs 32 samples per surfel at bake. Specular paths are exact at view time, which is why view time rose from 0.1 s to about 1.8 s at 480x270; this is a hybrid (baked diffuse + exact specular), not a fully baked specular transport field. The light basis covers a fixed set of three lights; a new light position still needs a new bake.
+Known limits: diffuse radiance is stored per surfel and interpolated by nearest surfel, so diffuse shading is smoother than the 256-spp reference and costs 32 samples per surfel at bake. Specular paths are exact at view time; view time at 480x270 is about 1.8 s. This is a hybrid (baked diffuse + exact specular), not a fully baked specular transport field. The light basis covers a fixed set of three lights; a new light position still needs a new bake.
 
 ## Repository layout
 
 - `THEORY.md`: the paper, with Theorems 1–4, proofs, limits and validation.
 - `REPORT.md`: detailed prototype measurements and what is proven or not.
 - `vtf.cpp`: the renderer, path tracer and test modes.
-- `vtf_ext.cpp`: extension prototype for mirror/glass directional surfels and linear light basis; outputs in `extrun/`.
+- `vtf_ext.cpp`: extension prototype that adds exact mirror/glass rays at view time and a linear light basis over three baked lights; outputs in `extrun/`.
 - `cake_scene.py`: Blender script that builds the matching cake scene and exports `cake.obj`.
 - `cakerun/`: cake scene assets (`cake.obj`, `cake_diff.ppm` extracted as PPM from the 2k albedo in `models/cake/`), final 1080p renders, comparison sheet and 10-angle sheet.
 - `models/cake/`: source Poly Haven model (`strawberry_chocolate_cake`, CC0).
 - `cornell_sheet.png`, `cornell_*.png`: Cornell room comparison images.
+- `donut-video/`, `donut-video-1080p/`: 720p and 1080p donut turntable comparisons, sources and metrics.
 - `*.log`: raw run logs for the reported numbers.
 
 ## Cake model credit
